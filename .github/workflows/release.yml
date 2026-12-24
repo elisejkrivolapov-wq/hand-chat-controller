@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb python3-tk libgl1 libglib2.0-0
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          xvfb-run -a python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Build archive
+        run: |
+          mkdir -p dist/hand-chat-controller
+          cp hand_hello.py README.md LICENSE requirements.txt install.bat start.bat dist/hand-chat-controller/
+          cp -r tests dist/hand-chat-controller/
+          cp -r docs dist/hand-chat-controller/
+          cd dist
+          zip -r "hand-chat-controller-${{ github.ref_name }}.zip" hand-chat-controller
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true

@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+hand_chat_config.json
+hand_landmarker.task
+*.task
+*.part
+*.tmp
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+*.log
