@@ -3,6 +3,7 @@ import math
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -61,7 +62,11 @@ def pinch_hand() -> list:
 class GestureClassificationTests(unittest.TestCase):
     def test_gestures(self):
         cases = [
-            ("open palm", make_hand({"index", "middle", "ring", "pinky"}), None),
+            ("four fingers", make_hand({"index", "middle", "ring", "pinky"}), "four_fingers"),
+            ("open palm", make_hand({"thumb", "index", "middle", "ring", "pinky"}), "open_palm"),
+            ("fist", make_hand(set()), "fist"),
+            ("point", make_hand({"index"}), "point"),
+            ("three fingers", make_hand({"index", "middle", "ring"}), "three_fingers"),
             ("middle", make_hand({"middle"}), "middle"),
             ("thumbs up", make_hand({"thumb"}, "up"), "thumbs_up"),
             ("thumbs down", make_hand({"thumb"}, "down"), "thumbs_down"),
@@ -151,6 +156,93 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(loaded.cooldown, 2.5)
             self.assertTrue(loaded.sound)
 
+    def test_advanced_preferences_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "advanced.json"
+            cfg = H.Config()
+            cfg.theme = "amoled"
+            cfg.accent = "violet"
+            cfg.custom_accent = "#aa66cc"
+            cfg.glass_intensity = 93
+            cfg.ui_scale = 1.2
+            cfg.compact_ui = True
+            cfg.window_opacity = 88
+            cfg.hud_opacity = 76
+            cfg.hud_scale = 1.3
+            cfg.show_fps = False
+            cfg.show_skeleton = False
+            cfg.show_legend_default = False
+            cfg.show_status_bar = False
+            cfg.show_gesture_card = False
+            cfg.preview_mirror = False
+            cfg.detection_confidence = 0.72
+            cfg.tracking_confidence = 0.81
+            cfg.smoothing_window = 9
+            cfg.smoothing_votes = 6
+            cfg.max_hands = 1
+            cfg.frame_width, cfg.frame_height = 1280, 720
+            cfg.hotkey_pause = "x"
+            cfg.hotkey_enter = "y"
+            cfg.hotkey_legend = "z"
+            cfg.hotkey_quit = "q"
+            H.save_config(cfg, path)
+            loaded = H.load_config(path)
+            self.assertEqual(loaded.theme, "amoled")
+            self.assertEqual(loaded.accent, "violet")
+            self.assertEqual(loaded.custom_accent, "#aa66cc")
+            self.assertEqual(loaded.glass_intensity, 93)
+            self.assertEqual(loaded.ui_scale, 1.2)
+            self.assertTrue(loaded.compact_ui)
+            self.assertEqual(loaded.window_opacity, 88)
+            self.assertEqual(loaded.hud_opacity, 76)
+            self.assertEqual(loaded.hud_scale, 1.3)
+            self.assertFalse(loaded.show_fps)
+            self.assertFalse(loaded.show_skeleton)
+            self.assertFalse(loaded.show_legend_default)
+            self.assertFalse(loaded.show_status_bar)
+            self.assertFalse(loaded.show_gesture_card)
+            self.assertFalse(loaded.preview_mirror)
+            self.assertEqual(loaded.detection_confidence, 0.72)
+            self.assertEqual(loaded.tracking_confidence, 0.81)
+            self.assertEqual((loaded.smoothing_window, loaded.smoothing_votes), (9, 6))
+            self.assertEqual(loaded.max_hands, 1)
+            self.assertEqual((loaded.frame_width, loaded.frame_height), (1280, 720))
+            self.assertEqual((loaded.hotkey_pause, loaded.hotkey_enter,
+                              loaded.hotkey_legend, loaded.hotkey_quit), ("x", "y", "z", "q"))
+
+    def test_legacy_confidence_initializes_split_thresholds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy-confidence.json"
+            path.write_text('{"confidence": 0.74}', encoding="utf-8")
+            loaded = H.load_config(path)
+            self.assertEqual(loaded.detection_confidence, 0.74)
+            self.assertEqual(loaded.tracking_confidence, 0.74)
+
+    def test_theme_palette_and_custom_accent(self):
+        cfg = H.Config()
+        light = H.resolve_ui_palette(cfg)
+        cfg.theme = "amoled"
+        cfg.accent = "custom"
+        cfg.custom_accent = "#123456"
+        dark = H.resolve_ui_palette(cfg)
+        self.assertNotEqual(light["bg"], dark["bg"])
+        self.assertEqual(dark["accent"], "#123456")
+        self.assertEqual(len(H.THEME_PRESETS), 14)
+
+    def test_history_record_read_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_cfg_path = Path(tmp) / "cfg.json"
+            with mock.patch.object(H, "config_path", return_value=fake_cfg_path):
+                cfg = H.Config(active_profile="Работа")
+                H.record_history(cfg, "pinch", "Привет", when=0)
+                H.record_history(cfg, "victory", "Готово")
+                items = H.read_history()
+                self.assertEqual(len(items), 2)
+                self.assertEqual(items[0]["phrase"], "Готово")
+                self.assertEqual(items[1]["profile"], "Работа")
+                H.clear_history()
+                self.assertEqual(H.read_history(), [])
+
     def test_missing_file_returns_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
             loaded = H.load_config(Path(tmp) / "нет.json")
@@ -183,6 +275,59 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("middle", active)
         self.assertEqual(active["rock"], "Рок!")
 
+    def test_named_profiles_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "profiles.json"
+            cfg = H.Config()
+            cfg.phrases["pinch"] = "Привет из личного профиля"
+            H.store_profile(cfg, "Личный", cfg.phrases)
+            cfg.phrases["pinch"] = "Сообщение для работы"
+            H.store_profile(cfg, "Работа", cfg.phrases)
+            H.apply_profile(cfg, "Личный")
+            H.save_config(cfg, path)
+
+            loaded = H.load_config(path)
+            self.assertEqual(loaded.active_profile, "Личный")
+            self.assertEqual(loaded.phrases["pinch"], "Привет из личного профиля")
+            H.apply_profile(loaded, "Работа")
+            self.assertEqual(loaded.phrases["pinch"], "Сообщение для работы")
+
+    def test_legacy_config_migrates_to_default_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.json"
+            path.write_text('{"phrases":{"pinch":"Старый текст"}}', encoding="utf-8")
+            loaded = H.load_config(path)
+            self.assertEqual(loaded.active_profile, H.DEFAULT_PROFILE_NAME)
+            self.assertEqual(loaded.phrases["pinch"], "Старый текст")
+            self.assertIn("open_palm", loaded.phrases)
+
+    def test_duplicate_and_delete_profiles(self):
+        cfg = H.Config()
+        H.store_profile(cfg, "Копия")
+        with self.assertRaises(ValueError):
+            H.store_profile(cfg, "Копия")
+        H.delete_profile(cfg, "Копия")
+        with self.assertRaises(ValueError):
+            H.delete_profile(cfg, H.DEFAULT_PROFILE_NAME)
+
+    def test_profile_json_export_import(self):
+        exported = H.profile_export_data("Работа", {"pinch": "Доброе утро"})
+        name, phrases = H.profile_import_data(exported)
+        self.assertEqual(name, "Работа")
+        self.assertEqual(phrases["pinch"], "Доброе утро")
+        self.assertTrue(phrases["victory"])
+        with self.assertRaises(ValueError):
+            H.profile_import_data({"name": "Пусто", "phrases": {"unknown": "текст"}})
+
+    def test_example_profiles_are_importable(self):
+        examples = Path(__file__).resolve().parent.parent / "examples" / "profiles"
+        for path in examples.glob("*.json"):
+            with self.subTest(profile=path.name):
+                payload = __import__("json").loads(path.read_text(encoding="utf-8"))
+                name, phrases = H.profile_import_data(payload, path.stem)
+                self.assertTrue(name)
+                self.assertEqual(set(phrases), set(H.GESTURE_ORDER))
+
     def test_parse_args(self):
         cfg = H.parse_args(["--camera", "1", "--cooldown", "5", "--no-enter",
                             "--dry-run", "--sound", "--exit-after", "2"])
@@ -202,6 +347,13 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.phrases["pinch"], "Из конфига")
         cfg.phrases["pinch"] = "Изменено"
         self.assertEqual(base.phrases["pinch"], "Из конфига")
+
+    def test_parse_args_selects_profile(self):
+        base = H.Config()
+        H.store_profile(base, "Работа", {"pinch": "Рабочее сообщение"})
+        cfg = H.parse_args(["--profile", "Работа"], base=base)
+        self.assertEqual(cfg.active_profile, "Работа")
+        self.assertEqual(cfg.phrases["pinch"], "Рабочее сообщение")
 
 
 class HudTests(unittest.TestCase):

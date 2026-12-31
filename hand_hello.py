@@ -1,16 +1,17 @@
-"""Hand Chat Controller 3.0 — отправка сообщений в активный чат жестами руки.
+"""Hand Chat Controller 3.2 — отправка сообщений в активный чат жестами руки.
 
 Возможности:
-  * меню на русском: привязка любого жеста к своему сообщению, включение и
-    выключение жестов, настройки камеры, задержек и безопасного режима;
+  * расширенная панель настроек: 12 тем, Liquid Glass, акценты, HUD, камера,
+    распознавание и настраиваемые горячие клавиши;
+  * меню на русском: профили фраз, включение/выключение жестов, задержки и безопасный режим;
+  * двенадцать жестов, включая открытую ладонь, кулак и комбинации из 1–4 пальцев;
   * распознавание пальцев по углам суставов (работает при наклоне/повороте руки);
   * масштабонезависимый щипок (сравнивается с размером ладони, а не с пикселями);
   * сглаживание распознавания по нескольким кадрам — меньше случайных срабатываний;
   * жест срабатывает только после удержания, у каждого жеста свой кулдаун;
   * русский HUD (кириллица через Pillow): текущий жест, текст, прогресс удержания,
     кулдаун, FPS, легенда, пауза;
-  * горячие клавиши в окне предпросмотра: P — пауза, E — вкл/выкл Enter,
-    H — легенда, Q/Esc — выход;
+  * горячие клавиши в окне предпросмотра можно переназначить в меню;
   * сохранение и восстановление буфера обмена после вставки, звуковой сигнал;
   * устойчивый запуск камеры (DirectShow на Windows, понятные ошибки);
   * настройки хранятся в hand_chat_config.json рядом со скриптом;
@@ -47,10 +48,12 @@ from PIL import Image, ImageDraw, ImageFont
 # --------------------------------------------------------------------------- #
 
 APP_NAME = "Hand Chat Controller"
-VERSION = "3.0.0"
+VERSION = "3.3.0"
+DEFAULT_PROFILE_NAME = "По умолчанию"
 
 GESTURE_ORDER: tuple[str, ...] = (
     "pinch", "middle", "thumbs_up", "thumbs_down", "victory", "rock", "shaka",
+    "open_palm", "fist", "point", "three_fingers", "four_fingers",
 )
 
 GESTURE_INFO: dict[str, dict[str, str]] = {
@@ -82,6 +85,26 @@ GESTURE_INFO: dict[str, dict[str, str]] = {
         "name": "Шака",
         "how": "Большой палец + мизинец",
     },
+    "open_palm": {
+        "name": "Открытая ладонь",
+        "how": "Все пять пальцев подняты",
+    },
+    "fist": {
+        "name": "Кулак",
+        "how": "Все пальцы согнуты",
+    },
+    "point": {
+        "name": "Указание",
+        "how": "Поднят только указательный палец",
+    },
+    "three_fingers": {
+        "name": "Три пальца",
+        "how": "Указательный + средний + безымянный",
+    },
+    "four_fingers": {
+        "name": "Четыре пальца",
+        "how": "Все, кроме большого пальца",
+    },
 }
 
 # Какие пальцы подсвечивать на скелете для каждого жеста.
@@ -93,6 +116,11 @@ GESTURE_FINGERS: dict[str, tuple[str, ...]] = {
     "victory": ("index", "middle"),
     "rock": ("index", "pinky"),
     "shaka": ("thumb", "pinky"),
+    "open_palm": ("thumb", "index", "middle", "ring", "pinky"),
+    "fist": (),
+    "point": ("index",),
+    "three_fingers": ("index", "middle", "ring"),
+    "four_fingers": ("index", "middle", "ring", "pinky"),
 }
 
 # Названия жестов для консоли и обратной совместимости.
@@ -100,12 +128,17 @@ GESTURE_NAMES_RU: dict[str, str] = {g: GESTURE_INFO[g]["name"] for g in GESTURE_
 
 DEFAULT_PHRASES: dict[str, str] = {
     "pinch": "Привет! Как дела?",
-    "middle": "Нахуй сходи",
+    "middle": "Сейчас не могу ответить",
     "thumbs_up": "Ок, договорились",
     "thumbs_down": "Не, не пойдёт",
     "victory": "Победа!",
     "rock": "Рок!",
     "shaka": "Всё нормально!",
+    "open_palm": "Я на связи",
+    "fist": "Пауза на минуту",
+    "point": "Посмотри сюда",
+    "three_fingers": "Сейчас вернусь",
+    "four_fingers": "Отлично!",
 }
 
 # Соединения скелета руки.
@@ -187,12 +220,184 @@ class Config:
     frame_width: int = 960
     frame_height: int = 540
     exit_after: float | None = None  # автовыход через N секунд (для тестов)
+    # Внешний вид: Liquid Glass — визуальный стиль с тонированными поверхностями.
+    theme: str = "liquid_light"
+    accent: str = "emerald"
+    custom_accent: str = "#267457"
+    glass_intensity: int = 72
+    ui_scale: float = 1.0
+    compact_ui: bool = False
+    window_opacity: int = 100
+    # HUD и предпросмотр.
+    hud_opacity: int = 92
+    hud_scale: float = 1.0
+    show_fps: bool = True
+    show_skeleton: bool = True
+    show_legend_default: bool = True
+    show_status_bar: bool = True
+    show_gesture_card: bool = True
+    preview_mirror: bool = True
+    # Точность и отзывчивость распознавания.
+    detection_confidence: float = 0.6
+    tracking_confidence: float = 0.6
+    smoothing_window: int = 5
+    smoothing_votes: int = 3
+    max_hands: int = 2
+    # Настраиваемые клавиши окна предпросмотра.
+    hotkey_pause: str = "p"
+    hotkey_enter: str = "e"
+    hotkey_legend: str = "h"
+    hotkey_quit: str = "q"
     phrases: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_PHRASES))
+    active_profile: str = DEFAULT_PROFILE_NAME
+    profiles: dict[str, dict[str, str]] = field(
+        default_factory=lambda: {DEFAULT_PROFILE_NAME: dict(DEFAULT_PHRASES)}
+    )
+
+
+THEME_PRESETS: dict[str, dict[str, str]] = {
+    "liquid_light": {"name": "Liquid Glass · Светлая", "bg": "#e9f1ef", "card": "#f8fbfa", "surface": "#edf5f2", "text": "#172b29", "muted": "#687d78", "border": "#d3e2dd", "input": "#ffffff", "highlight": "#ffffff"},
+    "liquid_dark": {"name": "Liquid Glass · Тёмная", "bg": "#172322", "card": "#22312f", "surface": "#293a37", "text": "#edf7f3", "muted": "#a2b6ae", "border": "#405650", "input": "#1b2927", "highlight": "#91b6a8"},
+    "amoled": {"name": "AMOLED Black", "bg": "#050707", "card": "#101414", "surface": "#171d1c", "text": "#f3f7f5", "muted": "#9baaa5", "border": "#2a3733", "input": "#0b0f0e", "highlight": "#6f8d80"},
+    "graphite": {"name": "Graphite", "bg": "#202329", "card": "#2b3038", "surface": "#353b44", "text": "#f1f3f6", "muted": "#a8b0ba", "border": "#444c57", "input": "#242930", "highlight": "#a6b3c2"},
+    "ocean": {"name": "Ocean Blue", "bg": "#eaf2f8", "card": "#f9fcff", "surface": "#e7f0f8", "text": "#192b3a", "muted": "#667e91", "border": "#d1e0ec", "input": "#ffffff", "highlight": "#ffffff"},
+    "lavender": {"name": "Lavender Dream", "bg": "#f0edf7", "card": "#fcfaff", "surface": "#f1eef9", "text": "#2c263c", "muted": "#7c718f", "border": "#ded6ed", "input": "#ffffff", "highlight": "#ffffff"},
+    "rose": {"name": "Soft Rose", "bg": "#f7edef", "card": "#fffafb", "surface": "#f8eff1", "text": "#38272d", "muted": "#8b7179", "border": "#ead9de", "input": "#ffffff", "highlight": "#ffffff"},
+    "sand": {"name": "Warm Sand", "bg": "#f2eee5", "card": "#fffdf8", "surface": "#f6f1e7", "text": "#332f27", "muted": "#817967", "border": "#e5ddcc", "input": "#ffffff", "highlight": "#ffffff"},
+    "forest": {"name": "Deep Forest", "bg": "#17231d", "card": "#223229", "surface": "#2b3d32", "text": "#eef5ec", "muted": "#a5b5a6", "border": "#405847", "input": "#1b2921", "highlight": "#a2c4a9"},
+    "nord": {"name": "Nord Frost", "bg": "#e9eef3", "card": "#f8fafc", "surface": "#edf2f7", "text": "#263344", "muted": "#718096", "border": "#d4dde7", "input": "#ffffff", "highlight": "#ffffff"},
+    "sunset": {"name": "Sunset", "bg": "#29202a", "card": "#382a35", "surface": "#463440", "text": "#fff3ed", "muted": "#c8aaa0", "border": "#59414c", "input": "#30242e", "highlight": "#d4a9a0"},
+    "midnight": {"name": "Midnight Blue", "bg": "#0d1424", "card": "#162038", "surface": "#1d2a48", "text": "#eaf1ff", "muted": "#93a5c8", "border": "#2c3d63", "input": "#111a2e", "highlight": "#7aa2ff"},
+    "matcha": {"name": "Matcha", "bg": "#eef3e8", "card": "#fbfdf7", "surface": "#eaf0e1", "text": "#243026", "muted": "#6f8172", "border": "#d5e0cb", "input": "#ffffff", "highlight": "#ffffff"},
+    "high_contrast": {"name": "High Contrast", "bg": "#f5f5f5", "card": "#ffffff", "surface": "#ededed", "text": "#111111", "muted": "#555555", "border": "#aaaaaa", "input": "#ffffff", "highlight": "#ffffff"},
+}
+
+ACCENT_PRESETS: dict[str, tuple[str, str]] = {
+    "emerald": ("Emerald", "#267c61"),
+    "blue": ("Electric Blue", "#3979d6"),
+    "violet": ("Soft Violet", "#8064d8"),
+    "rose": ("Rose Pink", "#c45d83"),
+    "amber": ("Amber Gold", "#b57c2d"),
+    "cyan": ("Clear Cyan", "#238d9b"),
+    "coral": ("Coral", "#d16d5c"),
+    "mono": ("Monochrome", "#66717b"),
+    "custom": ("Свой цвет…", "#267c61"),
+}
+
+
+def _hex_rgb(value: str) -> tuple[int, int, int]:
+    value = str(value).lstrip("#")
+    if len(value) != 6:
+        return (38, 124, 97)
+    try:
+        return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))  # type: ignore[return-value]
+    except ValueError:
+        return (38, 124, 97)
+
+
+def _mix_hex(first: str, second: str, amount: float) -> str:
+    a, b = _hex_rgb(first), _hex_rgb(second)
+    amount = min(1.0, max(0.0, amount))
+    rgb = tuple(round(x * (1.0 - amount) + y * amount) for x, y in zip(a, b))
+    return "#%02x%02x%02x" % rgb
+
+
+def resolve_ui_palette(cfg: Config) -> dict[str, str]:
+    """Создаёт палитру темы и силу стеклянного тонирования без внешних UI-зависимостей."""
+    palette = dict(THEME_PRESETS.get(cfg.theme, THEME_PRESETS["liquid_light"]))
+    accent = (cfg.custom_accent if cfg.accent == "custom" else
+              ACCENT_PRESETS.get(cfg.accent, ACCENT_PRESETS["emerald"])[1])
+    # Tk не предоставляет размытие фона отдельных виджетов; сила Glass регулирует
+    # полупрозрачный визуальный оттенок поверхностей, мягкость границ и подсветку.
+    glass = min(100, max(0, int(cfg.glass_intensity))) / 100.0
+    palette["card"] = _mix_hex(palette["card"], palette["bg"], glass * 0.18)
+    palette["surface"] = _mix_hex(palette["surface"], palette["card"], glass * 0.16)
+    palette["border"] = _mix_hex(palette["border"], palette["highlight"], glass * 0.34)
+    palette["accent"] = accent
+    palette["accent_hover"] = _mix_hex(accent, "#000000", 0.16)
+    palette["danger"] = "#df7777" if sum(_hex_rgb(palette["bg"])) < 360 else "#b94b4b"
+    return palette
 
 
 def enabled_phrases(cfg: Config) -> dict[str, str]:
     """Только включённые привязки: жест -> непустой текст сообщения."""
     return {g: p.strip() for g, p in cfg.phrases.items() if p.strip()}
+
+
+def _clean_phrase_map(phrases: object) -> dict[str, str]:
+    """Возвращает полный набор фраз, сохраняя пустые строки как отключённые жесты."""
+    cleaned = dict(DEFAULT_PHRASES)
+    if isinstance(phrases, dict):
+        for gesture in GESTURE_ORDER:
+            if gesture in phrases:
+                value = phrases[gesture]
+                cleaned[gesture] = str(value) if value is not None else ""
+    return cleaned
+
+
+def profile_names(cfg: Config) -> list[str]:
+    """Имена сохранённых профилей в стабильном порядке."""
+    names = list(cfg.profiles)
+    if cfg.active_profile not in names:
+        names.append(cfg.active_profile)
+    return names
+
+
+def apply_profile(cfg: Config, name: str) -> None:
+    """Переключает конфигурацию на сохранённый профиль фраз."""
+    if name not in cfg.profiles:
+        raise KeyError(f"Профиль «{name}» не найден.")
+    cfg.phrases = _clean_phrase_map(cfg.profiles[name])
+    cfg.active_profile = name
+
+
+def store_profile(cfg: Config, name: str, phrases: dict[str, str] | None = None,
+                  *, overwrite: bool = False) -> None:
+    """Создаёт или обновляет именованный профиль фраз."""
+    clean_name = " ".join(str(name).strip().split())
+    if not clean_name:
+        raise ValueError("Укажите название профиля.")
+    if len(clean_name) > 40:
+        raise ValueError("Название профиля должно быть не длиннее 40 символов.")
+    if clean_name in cfg.profiles and not overwrite:
+        raise ValueError(f"Профиль «{clean_name}» уже существует.")
+    cfg.profiles[clean_name] = _clean_phrase_map(phrases if phrases is not None else cfg.phrases)
+    cfg.active_profile = clean_name
+    cfg.phrases = dict(cfg.profiles[clean_name])
+
+
+def delete_profile(cfg: Config, name: str) -> None:
+    """Удаляет профиль; последний профиль удалить нельзя."""
+    if name not in cfg.profiles:
+        raise KeyError(f"Профиль «{name}» не найден.")
+    if len(cfg.profiles) <= 1:
+        raise ValueError("Нельзя удалить последний профиль.")
+    del cfg.profiles[name]
+    if cfg.active_profile == name:
+        next_name = next(iter(cfg.profiles))
+        apply_profile(cfg, next_name)
+
+
+def profile_export_data(name: str, phrases: dict[str, str]) -> dict:
+    """Подготавливает переносимый JSON-объект одного профиля."""
+    return {
+        "format": "hand-chat-profile",
+        "version": 1,
+        "name": " ".join(str(name).strip().split())[:40] or "Мой профиль",
+        "phrases": _clean_phrase_map(phrases),
+    }
+
+
+def profile_import_data(payload: object, fallback_name: str = "Импорт") -> tuple[str, dict[str, str]]:
+    """Проверяет импортированный JSON и возвращает (имя, фразы)."""
+    if not isinstance(payload, dict):
+        raise ValueError("В JSON должен быть объект профиля.")
+    raw_phrases = payload.get("phrases", payload)
+    if not isinstance(raw_phrases, dict) or not any(g in raw_phrases for g in GESTURE_ORDER):
+        raise ValueError("В файле не найдены фразы известных жестов.")
+    name = payload.get("name") or fallback_name
+    name = " ".join(str(name).strip().split())[:40] or "Импорт"
+    return name, _clean_phrase_map(raw_phrases)
 
 
 # --------------------------------------------------------------------------- #
@@ -239,24 +444,88 @@ def load_config(path: Path | None = None) -> Config:
     if not isinstance(data, dict):
         return cfg
 
+    # Config() уже содержит профиль по умолчанию; при чтении заменяем его данными файла.
+    cfg.profiles = {}
+
     cfg.camera_index = int(_number_or(data, "camera_index", cfg.camera_index, 0, 99, integer=True))
     cfg.cooldown = float(_number_or(data, "cooldown", cfg.cooldown, 0.0, 60.0))
     cfg.hold = float(_number_or(data, "hold", cfg.hold, 0.0, 5.0))
     cfg.confidence = float(_number_or(data, "confidence", cfg.confidence, 0.05, 0.95))
-    for key in ("auto_enter", "restore_clipboard", "dry_run", "preview", "sound"):
+    cfg.detection_confidence = float(_number_or(
+        data, "detection_confidence", cfg.confidence, 0.05, 0.99))
+    cfg.tracking_confidence = float(_number_or(
+        data, "tracking_confidence", cfg.confidence, 0.05, 0.99))
+    cfg.smoothing_window = int(_number_or(data, "smoothing_window", cfg.smoothing_window, 1, 15, integer=True))
+    cfg.smoothing_votes = int(_number_or(data, "smoothing_votes", cfg.smoothing_votes, 1, 15, integer=True))
+    cfg.smoothing_votes = min(cfg.smoothing_votes, cfg.smoothing_window)
+    cfg.max_hands = int(_number_or(data, "max_hands", cfg.max_hands, 1, 2, integer=True))
+    cfg.frame_width = int(_number_or(data, "frame_width", cfg.frame_width, 320, 1920, integer=True))
+    cfg.frame_height = int(_number_or(data, "frame_height", cfg.frame_height, 240, 1080, integer=True))
+    cfg.glass_intensity = int(_number_or(data, "glass_intensity", cfg.glass_intensity, 0, 100, integer=True))
+    cfg.ui_scale = float(_number_or(data, "ui_scale", cfg.ui_scale, 0.75, 1.5))
+    cfg.window_opacity = int(_number_or(data, "window_opacity", cfg.window_opacity, 70, 100, integer=True))
+    cfg.hud_opacity = int(_number_or(data, "hud_opacity", cfg.hud_opacity, 20, 100, integer=True))
+    cfg.hud_scale = float(_number_or(data, "hud_scale", cfg.hud_scale, 0.6, 1.8))
+    theme_value = data.get("theme")
+    if isinstance(theme_value, str) and theme_value in THEME_PRESETS:
+        cfg.theme = theme_value
+    accent_value = data.get("accent")
+    if isinstance(accent_value, str) and accent_value in ACCENT_PRESETS:
+        cfg.accent = accent_value
+    custom_accent = data.get("custom_accent")
+    if isinstance(custom_accent, str) and len(custom_accent) == 7 and custom_accent.startswith("#"):
+        try:
+            int(custom_accent[1:], 16)
+            cfg.custom_accent = custom_accent.lower()
+        except ValueError:
+            pass
+    for key in (
+        "auto_enter", "restore_clipboard", "dry_run", "preview", "sound",
+        "compact_ui", "show_fps", "show_skeleton", "show_legend_default",
+        "show_status_bar", "show_gesture_card", "preview_mirror",
+    ):
         value = data.get(key)
         if isinstance(value, bool):
             setattr(cfg, key, value)
-    phrases = data.get("phrases")
-    if isinstance(phrases, dict):
-        for gesture in GESTURE_ORDER:
-            if gesture in phrases:
-                cfg.phrases[gesture] = str(phrases[gesture])
+    for key in ("hotkey_pause", "hotkey_enter", "hotkey_legend", "hotkey_quit"):
+        value = data.get(key)
+        if isinstance(value, str) and len(value.strip()) == 1 and value.strip().isascii() and value.strip().isalnum():
+            setattr(cfg, key, value.strip().lower())
+    hotkey_values = (cfg.hotkey_pause, cfg.hotkey_enter, cfg.hotkey_legend, cfg.hotkey_quit)
+    if len(set(hotkey_values)) != len(hotkey_values):
+        cfg.hotkey_pause, cfg.hotkey_enter, cfg.hotkey_legend, cfg.hotkey_quit = "p", "e", "h", "q"
+    raw_profiles = data.get("profiles")
+    if isinstance(raw_profiles, dict):
+        for raw_name, raw_phrases in raw_profiles.items():
+            name = " ".join(str(raw_name).strip().split())
+            if name and len(name) <= 40 and isinstance(raw_phrases, dict):
+                cfg.profiles[name] = _clean_phrase_map(raw_phrases)
+
+    raw_active = data.get("active_profile")
+    if isinstance(raw_active, str) and raw_active.strip():
+        cfg.active_profile = " ".join(raw_active.strip().split())[:40]
+
+    # Поддержка файлов 3.0: старое поле phrases становится первым профилем.
+    legacy_phrases = data.get("phrases")
+    if not cfg.profiles:
+        cfg.profiles[DEFAULT_PROFILE_NAME] = _clean_phrase_map(legacy_phrases)
+        cfg.active_profile = DEFAULT_PROFILE_NAME
+    elif cfg.active_profile not in cfg.profiles:
+        cfg.active_profile = next(iter(cfg.profiles))
+
+    cfg.phrases = _clean_phrase_map(cfg.profiles[cfg.active_profile])
     return cfg
 
 
 def save_config(cfg: Config, path: Path | None = None) -> Path:
     file = path or config_path()
+    profiles = {
+        name: _clean_phrase_map(phrases)
+        for name, phrases in cfg.profiles.items()
+        if str(name).strip()
+    }
+    active_name = cfg.active_profile if cfg.active_profile in profiles else DEFAULT_PROFILE_NAME
+    profiles[active_name] = _clean_phrase_map(cfg.phrases)
     data = {
         "camera_index": cfg.camera_index,
         "cooldown": cfg.cooldown,
@@ -267,6 +536,35 @@ def save_config(cfg: Config, path: Path | None = None) -> Path:
         "preview": cfg.preview,
         "sound": cfg.sound,
         "confidence": cfg.confidence,
+        "detection_confidence": cfg.detection_confidence,
+        "tracking_confidence": cfg.tracking_confidence,
+        "smoothing_window": cfg.smoothing_window,
+        "smoothing_votes": min(cfg.smoothing_votes, cfg.smoothing_window),
+        "max_hands": cfg.max_hands,
+        "frame_width": cfg.frame_width,
+        "frame_height": cfg.frame_height,
+        "theme": cfg.theme,
+        "accent": cfg.accent,
+        "custom_accent": cfg.custom_accent,
+        "glass_intensity": cfg.glass_intensity,
+        "ui_scale": cfg.ui_scale,
+        "compact_ui": cfg.compact_ui,
+        "window_opacity": cfg.window_opacity,
+        "hud_opacity": cfg.hud_opacity,
+        "hud_scale": cfg.hud_scale,
+        "show_fps": cfg.show_fps,
+        "show_skeleton": cfg.show_skeleton,
+        "show_legend_default": cfg.show_legend_default,
+        "show_status_bar": cfg.show_status_bar,
+        "show_gesture_card": cfg.show_gesture_card,
+        "preview_mirror": cfg.preview_mirror,
+        "hotkey_pause": cfg.hotkey_pause,
+        "hotkey_enter": cfg.hotkey_enter,
+        "hotkey_legend": cfg.hotkey_legend,
+        "hotkey_quit": cfg.hotkey_quit,
+        "active_profile": active_name,
+        "profiles": profiles,
+        # Дублируем активный набор для совместимости со сторонними инструментами 3.0.
         "phrases": {g: cfg.phrases.get(g, "") for g in GESTURE_ORDER},
     }
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -274,6 +572,67 @@ def save_config(cfg: Config, path: Path | None = None) -> Path:
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(file)
     return file
+
+
+# --------------------------------------------------------------------------- #
+#                           Журнал отправленных фраз                            #
+# --------------------------------------------------------------------------- #
+
+HISTORY_LIMIT = 200
+
+
+def history_path() -> Path:
+    return config_path().with_name("hand_chat_history.jsonl")
+
+
+def record_history(cfg: Config, gesture: str, phrase: str, when: float | None = None) -> Path:
+    """Дописывает отправленную фразу в журнал и обрезает его до HISTORY_LIMIT записей."""
+    entry = {
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(when if when is not None else time.time())),
+        "profile": cfg.active_profile,
+        "gesture": gesture,
+        "phrase": phrase,
+    }
+    path = history_path()
+    lines: list[str] = []
+    if path.exists():
+        try:
+            lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except OSError:
+            lines = []
+    lines.append(json.dumps(entry, ensure_ascii=False))
+    lines = lines[-HISTORY_LIMIT:]
+    try:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return path
+
+
+def read_history(limit: int = 50) -> list[dict]:
+    path = history_path()
+    if not path.exists():
+        return []
+    try:
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except OSError:
+        return []
+    result: list[dict] = []
+    for line in reversed(lines[-limit:]):
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            result.append(item)
+    return result
+
+
+def clear_history() -> None:
+    try:
+        history_path().unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 # --------------------------------------------------------------------------- #
@@ -373,7 +732,11 @@ def classify_gesture(pts: Sequence[Point]) -> str | None:
         return None
     palm = _dist(pts[0], pts[9]) or 1e-6  # запястье -> основание среднего пальца
 
-    thumb = finger_extended(pts, FINGER_JOINTS["thumb"])
+    # Для большого пальца одной прямизны суставов недостаточно: у согнутого
+    # пальца точки могут выглядеть почти прямыми на проекции ладони. Учитываем
+    # также длину выноса кончика относительно основания большого пальца.
+    thumb = (finger_extended(pts, FINGER_JOINTS["thumb"])
+             and _dist(pts[4], pts[2]) > 0.45 * palm)
     index = finger_extended(pts, FINGER_JOINTS["index"])
     middle = finger_extended(pts, FINGER_JOINTS["middle"])
     ring = finger_extended(pts, FINGER_JOINTS["ring"])
@@ -385,23 +748,35 @@ def classify_gesture(pts: Sequence[Point]) -> str | None:
             and _dist(pts[0], pts[8]) > 1.15 * palm):
         return "pinch"
 
-    # 2. Только средний палец поднят
+    # 2. Дополнительные простые комбинации пальцев.
+    if thumb and index and middle and ring and pinky:
+        return "open_palm"
+    if not (thumb or index or middle or ring or pinky):
+        return "fist"
+    if index and not (thumb or middle or ring or pinky):
+        return "point"
+    if index and middle and ring and not (thumb or pinky):
+        return "three_fingers"
+    if index and middle and ring and pinky and not thumb:
+        return "four_fingers"
+
+    # 3. Только средний палец поднят
     if middle and not index and not ring and not pinky:
         return "middle"
 
-    # 3. Большой палец вверх / вниз, остальные сжаты
+    # 4. Большой палец вверх / вниз, остальные сжаты
     if thumb and not (index or middle or ring or pinky):
         return "thumbs_up" if pts[4][1] < pts[2][1] else "thumbs_down"
 
-    # 4. V / победа
+    # 5. V / победа
     if index and middle and not ring and not pinky:
         return "victory"
 
-    # 5. Рок (коза)
+    # 6. Рок (коза)
     if index and pinky and not middle and not ring:
         return "rock"
 
-    # 6. Шака (большой + мизинец)
+    # 7. Шака (большой + мизинец)
     if thumb and pinky and not (index or middle or ring):
         return "shaka"
 
@@ -514,16 +889,22 @@ class ChatSender:
 #                                 Отрисовка                                    #
 # --------------------------------------------------------------------------- #
 
-def draw_hand(frame, pts: Sequence[Point], gesture: str | None) -> None:
+def draw_hand(frame, pts: Sequence[Point], gesture: str | None, cfg: Config | None = None) -> None:
+    palette = resolve_ui_palette(cfg or Config())
+    accent_rgb = _hex_rgb(palette["accent"])
+    text_rgb = _hex_rgb(palette["text"])
+    skeleton = tuple(reversed(accent_rgb))
+    joint = tuple(reversed(text_rgb))
+    highlight = tuple(reversed(accent_rgb))
     for a, b in HAND_CONNECTIONS:
         if a < len(pts) and b < len(pts):
             cv2.line(frame, (int(pts[a][0]), int(pts[a][1])),
-                     (int(pts[b][0]), int(pts[b][1])), COLOR_SKELETON, 2, cv2.LINE_AA)
-    highlight: set[int] = set()
+                     (int(pts[b][0]), int(pts[b][1])), skeleton, 2, cv2.LINE_AA)
+    highlighted: set[int] = set()
     for finger in GESTURE_FINGERS.get(gesture or "", ()):
-        highlight.update(FINGER_JOINTS[finger])
+        highlighted.update(FINGER_JOINTS[finger])
     for idx, (x, y, _z) in enumerate(pts):
-        color = COLOR_ACCENT if idx in highlight else COLOR_JOINTS
+        color = highlight if idx in highlighted else joint
         cv2.circle(frame, (int(x), int(y)), 4, color, cv2.FILLED, cv2.LINE_AA)
 
 
@@ -593,61 +974,93 @@ class HudRenderer:
 
     def draw(self, frame, cfg: Config, state: HudState) -> None:
         h, w = frame.shape[:2]
-        img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        draw = ImageDraw.Draw(img)
+        base = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).convert("RGBA")
+        overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        palette = resolve_ui_palette(cfg)
+        opacity = int(255 * min(100, max(0, cfg.hud_opacity)) / 100)
+        scale = min(1.8, max(0.6, cfg.hud_scale))
 
-        # Верхняя строка состояния
-        draw.rectangle((0, 0, w, 46), fill=(17, 20, 26))
-        self.text(draw, (16, 23), "Hand Chat", 20, (255, 255, 255), bold=True, anchor="lm")
-        title_w = self.width(draw, "Hand Chat", 20)
-        status = "ПАУЗА (P)" if state.paused else "АКТИВНО"
-        status_color = (255, 176, 32) if state.paused else (86, 214, 110)
-        self.text(draw, (16 + title_w + 14, 23), status, 16, status_color, bold=True, anchor="lm")
-        right = (f"FPS {state.fps:4.1f}   Enter: {'вкл' if cfg.auto_enter else 'выкл'} (E)"
-                 "   H — легенда   Q — выход")
-        self.text(draw, (w - 16, 23), right, 14, (176, 182, 194), anchor="rm")
+        def rgba(key: str, alpha: int | None = None) -> tuple[int, int, int, int]:
+            rgb = _hex_rgb(palette[key])
+            return (*rgb, opacity if alpha is None else alpha)
 
-        # Плашка с текущим жестом и прогрессом удержания
+        def px(size: int) -> int:
+            return max(9, int(size * scale))
+
+        # Верхняя glass-панель: прозрачная подложка, тонкая граница и акцент.
+        if cfg.show_status_bar:
+            header_h = px(48)
+            draw.rounded_rectangle((8, 7, w - 8, header_h), radius=px(13),
+                                   fill=rgba("card"), outline=rgba("border"), width=max(1, px(1)))
+            draw.rounded_rectangle((16, 14, 20, header_h - 7), radius=2,
+                                   fill=rgba("accent"))
+            self.text(draw, (px(32), header_h // 2), "Hand Chat", px(18), rgba("text"),
+                      bold=True, anchor="lm")
+            title_w = self.width(draw, "Hand Chat", px(18))
+            status = "ПАУЗА" if state.paused else "АКТИВНО"
+            status_color = (255, 177, 70, opacity) if state.paused else rgba("accent")
+            self.text(draw, (px(40) + title_w, header_h // 2), status, px(12), status_color,
+                      bold=True, anchor="lm")
+            details: list[str] = []
+            if cfg.show_fps:
+                details.append(f"FPS {state.fps:4.1f}")
+            details.append(f"Enter: {'вкл' if cfg.auto_enter else 'выкл'} ({cfg.hotkey_enter.upper()})")
+            details.append(f"{cfg.hotkey_legend.upper()} — легенда")
+            details.append(f"{cfg.hotkey_quit.upper()} — выход")
+            self.text(draw, (w - px(20), header_h // 2), "   ·   ".join(details), px(10),
+                      rgba("muted"), anchor="rm")
+
+        # Карточка распознанного жеста и шкала удержания.
         gesture = state.gesture
-        if gesture:
+        if cfg.show_gesture_card and gesture:
             name = GESTURE_INFO.get(gesture, {}).get("name", gesture)
             phrase = cfg.phrases.get(gesture, "").strip()
             subtitle = phrase if phrase else "жест выключен"
-            card_w = int(max(300, self.width(draw, name, 22), self.width(draw, subtitle, 15)) + 36)
-            x0, y0, x1, y1 = 16, 60, 16 + card_w, 138
-            draw.rounded_rectangle((x0, y0, x1, y1), radius=12, fill=(26, 30, 38),
-                                   outline=(86, 214, 110) if phrase else (255, 176, 32), width=2)
-            self.text(draw, (x0 + 16, y0 + 23), name, 22, (255, 255, 255), bold=True, anchor="lm")
-            self.text(draw, (x0 + 16, y0 + 48), subtitle, 15, (190, 197, 210), anchor="lm")
+            font_title, font_sub = px(20), px(13)
+            card_w = int(max(270 * scale, self.width(draw, name, font_title),
+                             self.width(draw, subtitle, font_sub)) + px(42))
+            x0, y0, x1, y1 = px(16), px(62), px(16) + card_w, px(142)
+            draw.rounded_rectangle((x0, y0, x1, y1), radius=px(15), fill=rgba("card"),
+                                   outline=rgba("accent" if phrase else "border"), width=max(1, px(2)))
+            self.text(draw, (x0 + px(16), y0 + px(24)), name, font_title, rgba("text"),
+                      bold=True, anchor="lm")
+            self.text(draw, (x0 + px(16), y0 + px(49)), subtitle, font_sub, rgba("muted"),
+                      anchor="lm")
             if state.progress < 1.0:
-                bx0, by0, bx1, by1 = x0 + 16, y0 + 62, x1 - 16, y0 + 68
-                draw.rounded_rectangle((bx0, by0, bx1, by1), radius=3, fill=(52, 58, 70))
+                bx0, by0, bx1, by1 = x0 + px(16), y0 + px(63), x1 - px(16), y0 + px(69)
+                draw.rounded_rectangle((bx0, by0, bx1, by1), radius=px(4), fill=rgba("border"))
                 fill_x1 = bx0 + int((bx1 - bx0) * max(0.0, min(1.0, state.progress)))
                 if fill_x1 > bx0:
-                    draw.rounded_rectangle((bx0, by0, fill_x1, by1), radius=3, fill=(86, 214, 110))
+                    draw.rounded_rectangle((bx0, by0, fill_x1, by1), radius=px(4),
+                                           fill=rgba("accent"))
 
         if state.cooldown_left > 0.05:
-            self.text(draw, (20, 154), f"Пауза: {state.cooldown_left:0.1f} с", 15,
-                      (255, 176, 32), anchor="lm")
+            self.text(draw, (px(20), px(158)), f"Пауза: {state.cooldown_left:0.1f} с",
+                      px(12), (255, 177, 70, opacity), anchor="lm")
 
-        # Легенда включённых жестов
+        # Легенда включённых жестов.
         if state.show_legend:
             entries = [(GESTURE_INFO.get(g, {}).get("name", g), p.strip())
                        for g, p in cfg.phrases.items() if p.strip()]
             if entries:
-                line_h = 22
-                box_w = int(max(self.width(draw, f"{n} — {p}", 14) for n, p in entries)) + 28
-                box_h = 52 + line_h * len(entries)
-                y0 = h - box_h - 12
-                draw.rounded_rectangle((14, y0, 14 + box_w, y0 + box_h), radius=10,
-                                       fill=(17, 20, 26))
-                self.text(draw, (28, y0 + 10), "ЛЕГЕНДА ЖЕСТОВ", 12, (140, 147, 160),
-                          bold=True, anchor="la")
+                line_h = px(20)
+                legend_size = px(12)
+                box_w = int(max(self.width(draw, f"{n} — {p}", legend_size)
+                                for n, p in entries)) + px(28)
+                box_h = px(48) + line_h * len(entries)
+                x0, y0 = px(14), h - box_h - px(12)
+                x1 = min(w - px(12), x0 + box_w)
+                draw.rounded_rectangle((x0, y0, x1, y0 + box_h), radius=px(13),
+                                       fill=rgba("card"), outline=rgba("border"), width=max(1, px(1)))
+                self.text(draw, (x0 + px(14), y0 + px(10)), "ЖЕСТЫ И ФРАЗЫ", px(10),
+                          rgba("accent"), bold=True, anchor="la")
                 for i, (name, phrase) in enumerate(entries):
-                    self.text(draw, (28, y0 + 34 + i * line_h), f"{name} — {phrase}", 14,
-                              (235, 238, 245), anchor="la")
+                    self.text(draw, (x0 + px(14), y0 + px(32) + i * line_h),
+                              f"{name} — {phrase}", legend_size, rgba("text"), anchor="la")
 
-        frame[:] = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+        composed = Image.alpha_composite(base, overlay).convert("RGB")
+        frame[:] = cv2.cvtColor(np.asarray(composed), cv2.COLOR_RGB2BGR)
 
 
 def draw_hud(frame, cfg: Config, state: HudState, renderer: HudRenderer | None = None) -> None:
@@ -658,13 +1071,29 @@ def draw_hud(frame, cfg: Config, state: HudState, renderer: HudRenderer | None =
 #                             Меню (русский)                                   #
 # --------------------------------------------------------------------------- #
 
-BG = "#eef1f7"
-CARD = "#ffffff"
-TEXT = "#18212f"
-MUTED = "#5d6b82"
-ACCENT = "#1f7a3f"
-ACCENT_HOVER = "#176132"
-DANGER = "#c0392b"
+BG = "#e9f1ef"
+CARD = "#f8fbfa"
+TEXT = "#172b29"
+MUTED = "#687d78"
+ACCENT = "#267c61"
+ACCENT_HOVER = "#206750"
+DANGER = "#b94b4b"
+SURFACE = "#edf5f2"
+BORDER = "#d3e2dd"
+
+
+def set_menu_palette(palette: dict[str, str]) -> None:
+    """Обновляет палитру Tk-меню из выбранного пресета."""
+    global BG, CARD, TEXT, MUTED, ACCENT, ACCENT_HOVER, DANGER, SURFACE, BORDER
+    BG = palette["bg"]
+    CARD = palette["card"]
+    TEXT = palette["text"]
+    MUTED = palette["muted"]
+    ACCENT = palette["accent"]
+    ACCENT_HOVER = palette["accent_hover"]
+    DANGER = palette["danger"]
+    SURFACE = palette["surface"]
+    BORDER = palette["border"]
 
 
 def validate_settings(camera_raw, cooldown_raw, hold_raw, confidence_raw
@@ -705,16 +1134,25 @@ def validate_settings(camera_raw, cooldown_raw, hold_raw, confidence_raw
 def run_menu(cfg: Config) -> Config | None:
     """Окно настроек на русском. Возвращает конфиг для запуска или None."""
     import tkinter as tk
-    from tkinter import font as tkfont, messagebox, ttk
+    from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
+    global BG, CARD, TEXT, MUTED, ACCENT, ACCENT_HOVER, DANGER, SURFACE, BORDER
+    current_palette = resolve_ui_palette(cfg)
+    set_menu_palette(current_palette)
     root = tk.Tk()
-    root.title(f"{APP_NAME} — привязка жестов к сообщениям")
-    root.geometry("920x700")
-    root.minsize(840, 640)
+    root.title(f"{APP_NAME} — студия жестов")
+    root.geometry("1120x800")
+    root.minsize(940, 680)
     root.configure(bg=BG)
+    try:
+        root.attributes("-alpha", cfg.window_opacity / 100.0)
+    except Exception:
+        pass
 
-    body_font = ("Segoe UI", 10)
-    small_font = ("Segoe UI", 9)
+    scale = min(1.5, max(0.75, cfg.ui_scale))
+    base_font_size = max(9, round((9 if cfg.compact_ui else 10) * scale))
+    body_font = ("Segoe UI", base_font_size)
+    small_font = ("Segoe UI", max(8, round(9 * scale)))
     style = ttk.Style(root)
     if "clam" in style.theme_names():
         style.theme_use("clam")
@@ -725,30 +1163,80 @@ def run_menu(cfg: Config) -> Config | None:
     style.configure("Card.TLabel", background=CARD, foreground=TEXT, font=body_font)
     style.configure("Muted.TLabel", background=CARD, foreground=MUTED, font=small_font)
     style.configure("Outer.TLabel", background=BG, foreground=TEXT, font=body_font)
-    style.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 17, "bold"))
+    style.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 20, "bold"))
     style.configure("Subtitle.TLabel", background=BG, foreground=MUTED, font=body_font)
     style.configure("Card.TCheckbutton", background=CARD, foreground=TEXT, font=body_font)
     style.map("Card.TCheckbutton", background=[("active", CARD)])
-    style.configure("Card.TEntry", fieldbackground="#f7f9fc", foreground=TEXT)
-    style.configure("TSeparator", background="#e3e8f0")
+    style.configure("Card.TEntry", fieldbackground=current_palette["input"], foreground=TEXT)
+    style.configure("TSeparator", background=BORDER)
+    style.configure("Card.TLabelframe", background=CARD, bordercolor=BORDER, relief="groove")
+    style.configure("Card.TLabelframe.Label", background=CARD, foreground=ACCENT,
+                    font=("Segoe UI", base_font_size, "bold"))
     style.configure("Accent.TButton", background=ACCENT, foreground="#ffffff",
-                    font=("Segoe UI", 10, "bold"), padding=(16, 8), borderwidth=0)
+                    font=("Segoe UI", 10, "bold"), padding=(18, 10), borderwidth=0)
     style.map("Accent.TButton", background=[("active", ACCENT_HOVER), ("pressed", ACCENT_HOVER)],
               foreground=[("active", "#ffffff")])
-    style.configure("TButton", padding=(12, 7))
+    style.configure("TButton", background=CARD, foreground=TEXT,
+                    bordercolor=BORDER, lightcolor=CARD, darkcolor=BORDER,
+                    padding=(10, 5) if cfg.compact_ui else (12, 7), relief="flat")
+    style.map("TButton", background=[("active", SURFACE), ("pressed", SURFACE)],
+              foreground=[("disabled", MUTED)])
+    style.configure("TCombobox", fieldbackground=current_palette["input"],
+                    background=CARD, foreground=TEXT, arrowcolor=ACCENT,
+                    bordercolor=BORDER, lightcolor=CARD, darkcolor=BORDER)
+    style.map("TCombobox", fieldbackground=[("readonly", current_palette["input"])],
+              foreground=[("readonly", TEXT)], selectbackground=[("readonly", SURFACE)],
+              selectforeground=[("readonly", TEXT)])
     style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
     style.configure("TNotebook.Tab", padding=(16, 8), font=body_font)
     style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", ACCENT)])
 
-    outer = ttk.Frame(root, style="Outer.TFrame", padding=(18, 14, 18, 10))
+    outer = ttk.Frame(root, style="Outer.TFrame", padding=(22, 18, 22, 12))
     outer.pack(fill="both", expand=True)
 
     header = tk.Frame(outer, bg=BG)
-    header.pack(fill="x", pady=(0, 10))
-    tk.Label(header, text="Привязка жестов к сообщениям", bg=BG, fg=TEXT,
-             font=("Segoe UI", 17, "bold")).pack(anchor="w")
-    tk.Label(header, text="Включите нужные жесты и впишите текст, который они отправят в активный чат.",
-             bg=BG, fg=MUTED, font=body_font).pack(anchor="w", pady=(2, 0))
+    header.pack(fill="x", pady=(0, 14))
+    title_row = tk.Frame(header, bg=BG)
+    title_row.pack(fill="x")
+    tk.Label(title_row, text="Hand Chat Controller", bg=BG, fg=TEXT,
+             font=("Segoe UI", 21, "bold")).pack(side="left")
+    tk.Label(title_row, text=f"  v{VERSION}  ·  GESTURE STUDIO", bg=BG, fg=ACCENT,
+             font=("Segoe UI", 9, "bold")).pack(side="left", padx=(8, 0), pady=(8, 0))
+    tk.Label(header, text="Управляйте сообщениями жестами: соберите свой набор фраз и переключайтесь между профилями.",
+             bg=BG, fg=MUTED, font=body_font).pack(anchor="w", pady=(4, 0))
+
+    # ---------------------------- Профили фраз ----------------------------- #
+    profiles_data = {
+        name: _clean_phrase_map(phrases)
+        for name, phrases in cfg.profiles.items()
+    }
+    if not profiles_data:
+        profiles_data[DEFAULT_PROFILE_NAME] = _clean_phrase_map(cfg.phrases)
+    if cfg.active_profile not in profiles_data:
+        cfg.active_profile = next(iter(profiles_data))
+    profiles_data[cfg.active_profile] = _clean_phrase_map(cfg.phrases)
+    selected_profile = {"name": cfg.active_profile}
+
+    profile_bar = tk.Frame(outer, bg=CARD, highlightthickness=1,
+                           highlightbackground=BORDER, padx=14, pady=10)
+    profile_bar.pack(fill="x", pady=(0, 12))
+    tk.Label(profile_bar, text="ПРОФИЛЬ ФРАЗ", bg=CARD, fg=MUTED,
+             font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 12))
+    profile_var = tk.StringVar(value=selected_profile["name"])
+    profile_combo = ttk.Combobox(profile_bar, textvariable=profile_var, state="readonly",
+                                 width=22)
+    profile_combo.pack(side="left", padx=(0, 8))
+    profile_combo["values"] = list(profiles_data)
+    new_profile_button = ttk.Button(profile_bar, text="＋ Новый")
+    new_profile_button.pack(side="left", padx=(0, 6))
+    duplicate_profile_button = ttk.Button(profile_bar, text="Дублировать")
+    duplicate_profile_button.pack(side="left", padx=(0, 6))
+    import_profile_button = ttk.Button(profile_bar, text="Импорт")
+    import_profile_button.pack(side="left", padx=(0, 6))
+    export_profile_button = ttk.Button(profile_bar, text="Экспорт")
+    export_profile_button.pack(side="left", padx=(0, 6))
+    delete_profile_button = ttk.Button(profile_bar, text="Удалить")
+    delete_profile_button.pack(side="left")
 
     notebook = ttk.Notebook(outer)
     notebook.pack(fill="both", expand=True)
@@ -757,14 +1245,64 @@ def run_menu(cfg: Config) -> Config | None:
     tab_binds = ttk.Frame(notebook, style="Card.TFrame", padding=(16, 12))
     notebook.add(tab_binds, text="Жесты и сообщения")
 
+    search_bar = tk.Frame(tab_binds, bg=CARD)
+    search_bar.pack(fill="x", pady=(0, 8))
+    tk.Label(search_bar, text="Поиск", bg=CARD, fg=MUTED, font=small_font).pack(side="left", padx=(0, 8))
+    search_var = tk.StringVar(value="")
+    search_entry = ttk.Entry(search_bar, textvariable=search_var, style="Card.TEntry", font=body_font)
+    search_entry.pack(side="left", fill="x", expand=True)
+    search_count = tk.Label(search_bar, text="", bg=CARD, fg=MUTED, font=small_font)
+    search_count.pack(side="left", padx=(10, 0))
+
+    bind_canvas = tk.Canvas(tab_binds, bg=CARD, highlightthickness=0, bd=0)
+    bind_scrollbar = ttk.Scrollbar(tab_binds, orient="vertical", command=bind_canvas.yview)
+    bind_canvas.configure(yscrollcommand=bind_scrollbar.set)
+    bind_scrollbar.pack(side="right", fill="y")
+    bind_canvas.pack(side="left", fill="both", expand=True)
+    bind_content = tk.Frame(bind_canvas, bg=CARD)
+    bind_window = bind_canvas.create_window((0, 0), window=bind_content, anchor="nw")
+
+    def update_bind_scrollregion(_event=None) -> None:
+        bind_canvas.configure(scrollregion=bind_canvas.bbox("all"))
+
+    def resize_bind_content(event) -> None:
+        bind_canvas.itemconfigure(bind_window, width=event.width)
+
+    def bind_mousewheel(event) -> None:
+        if getattr(event, "delta", 0):
+            amount = int(-event.delta / 120)
+            if amount == 0:
+                amount = -1 if event.delta > 0 else 1
+            bind_canvas.yview_scroll(amount, "units")
+        elif getattr(event, "num", None) == 4:
+            bind_canvas.yview_scroll(-1, "units")
+        elif getattr(event, "num", None) == 5:
+            bind_canvas.yview_scroll(1, "units")
+
+    def activate_bind_mousewheel(_event=None) -> None:
+        bind_canvas.bind_all("<MouseWheel>", bind_mousewheel)
+        bind_canvas.bind_all("<Button-4>", bind_mousewheel)
+        bind_canvas.bind_all("<Button-5>", bind_mousewheel)
+
+    def deactivate_bind_mousewheel(_event=None) -> None:
+        bind_canvas.unbind_all("<MouseWheel>")
+        bind_canvas.unbind_all("<Button-4>")
+        bind_canvas.unbind_all("<Button-5>")
+
+    bind_content.bind("<Configure>", update_bind_scrollregion)
+    bind_canvas.bind("<Configure>", resize_bind_content)
+    bind_canvas.bind("<Enter>", activate_bind_mousewheel)
+    bind_canvas.bind("<Leave>", deactivate_bind_mousewheel)
+
     rows: list[tuple[str, tk.BooleanVar, tk.StringVar, ttk.Entry]] = []
+    row_widgets: list[tuple[tk.Frame, ttk.Separator | None]] = []
     for i, gesture in enumerate(GESTURE_ORDER):
         info = GESTURE_INFO[gesture]
         enabled = tk.BooleanVar(value=bool(cfg.phrases.get(gesture, "").strip()))
         phrase = tk.StringVar(value=cfg.phrases.get(gesture, ""))
 
-        row = tk.Frame(tab_binds, bg=CARD)
-        row.pack(fill="x", pady=5)
+        row = tk.Frame(bind_content, bg=CARD)
+        row.pack(fill="x", pady=4)
 
         check = ttk.Checkbutton(row, variable=enabled, style="Card.TCheckbutton")
         check.pack(side="left", anchor="n", pady=(2, 0))
@@ -772,7 +1310,7 @@ def run_menu(cfg: Config) -> Config | None:
         text_col = tk.Frame(row, bg=CARD, width=270, height=42)
         text_col.pack(side="left", fill="y", padx=(2, 12))
         text_col.pack_propagate(False)
-        tk.Label(text_col, text=info["name"], bg=CARD, fg=TEXT,
+        tk.Label(text_col, text=f"{i + 1:02d}  {info['name']}", bg=CARD, fg=TEXT,
                  font=("Segoe UI", 10, "bold"), anchor="w").pack(fill="x")
         tk.Label(text_col, text=info["how"], bg=CARD, fg=MUTED, font=small_font,
                  anchor="w").pack(fill="x")
@@ -789,12 +1327,35 @@ def run_menu(cfg: Config) -> Config | None:
         on_toggle()
         rows.append((gesture, enabled, phrase, entry))
 
+        sep: ttk.Separator | None = None
         if i < len(GESTURE_ORDER) - 1:
-            ttk.Separator(tab_binds).pack(fill="x", pady=(2, 2))
+            sep = ttk.Separator(bind_content)
+            sep.pack(fill="x", pady=(2, 2))
+        row_widgets.append((row, sep))
+
+    def apply_gesture_filter(*_event) -> None:
+        query = search_var.get().strip().lower()
+        visible = 0
+        for frame, sep in row_widgets:
+            frame.pack_forget()
+            if sep is not None:
+                sep.pack_forget()
+        for (gesture, enabled, phrase, _entry), (frame, sep) in zip(rows, row_widgets):
+            info = GESTURE_INFO[gesture]
+            haystack = f"{info['name']} {info['how']} {phrase.get()} {gesture}".lower()
+            if not query or query in haystack:
+                frame.pack(fill="x", pady=4)
+                if sep is not None:
+                    sep.pack(fill="x", pady=(2, 2))
+                visible += 1
+        search_count.configure(text=f"Показано: {visible} из {len(rows)}")
+
+    search_var.trace_add("write", apply_gesture_filter)
+    apply_gesture_filter()
 
     # --------------------------- Вкладка «Настройки» ------------------------ #
     tab_settings = ttk.Frame(notebook, style="Card.TFrame", padding=(18, 14))
-    notebook.add(tab_settings, text="Настройки")
+    notebook.add(tab_settings, text="Основные")
 
     camera_var = tk.StringVar(value=str(cfg.camera_index))
     cooldown_var = tk.StringVar(value=f"{cfg.cooldown:g}")
@@ -810,7 +1371,7 @@ def run_menu(cfg: Config) -> Config | None:
         ("Камера №", camera_var, "0–9; обычно 0 — встроенная, 1 — внешняя"),
         ("Пауза между сообщениями, с", cooldown_var, "сколько ждать перед следующим срабатыванием жеста"),
         ("Удержание жеста, с", hold_var, "сколько держать жест, чтобы он сработал (0.35 — оптимально)"),
-        ("Порог распознавания", confidence_var, "0.05–0.95; выше — строже, ниже — чувствительнее"),
+        ("Общий порог распознавания", confidence_var, "совместимый общий уровень; точные пороги задаются на вкладке «HUD и камера»"),
     )
     for r, (label, var, hint) in enumerate(field_rows):
         ttk.Label(tab_settings, text=label, style="Card.TLabel").grid(
@@ -834,6 +1395,247 @@ def run_menu(cfg: Config) -> Config | None:
         ttk.Checkbutton(checks_frame, text=text, variable=var, style="Card.TCheckbutton").pack(
             anchor="w", pady=3)
 
+    settings_tools = tk.Frame(tab_settings, bg=CARD)
+    settings_tools.grid(row=6, column=0, columnspan=3, sticky="w", pady=(14, 0))
+
+    def on_export_settings() -> None:
+        result, error = collect()
+        if error:
+            set_status(error, error=True)
+            return
+        assert result is not None
+        target = filedialog.asksaveasfilename(
+            parent=root, title="Экспорт настроек", defaultextension=".json",
+            initialfile="hand-chat-settings.json", filetypes=[("JSON", "*.json")])
+        if not target:
+            return
+        save_config(result, Path(target))
+        set_status(f"Настройки экспортированы: {target}")
+
+    ttk.Button(settings_tools, text="Экспорт настроек в JSON", command=on_export_settings).pack(side="left")
+    tk.Label(settings_tools, text="  включает темы, HUD, распознавание и все профили", bg=CARD,
+             fg=MUTED, font=small_font).pack(side="left", padx=(10, 0))
+
+    # ------------------------ Вкладка «Внешний вид» ------------------------- #
+    tab_appearance = ttk.Frame(notebook, style="Card.TFrame", padding=(18, 14))
+    notebook.add(tab_appearance, text="Внешний вид")
+    appearance_grid = tk.Frame(tab_appearance, bg=CARD)
+    appearance_grid.pack(fill="both", expand=True)
+    appearance_grid.columnconfigure(0, weight=1)
+    appearance_grid.columnconfigure(1, weight=1)
+
+    def make_section(parent, title: str, row: int, column: int = 0):
+        frame = tk.Frame(parent, bg=CARD, highlightthickness=1,
+                         highlightbackground=BORDER, padx=14, pady=12)
+        frame.grid(row=row, column=column, sticky="nsew", padx=6, pady=6)
+        tk.Label(frame, text=title.upper(), bg=CARD, fg=ACCENT,
+                 font=("Segoe UI", max(8, base_font_size - 1), "bold")).pack(anchor="w", pady=(0, 10))
+        return frame
+
+    theme_labels = {THEME_PRESETS[key]["name"]: key for key in THEME_PRESETS}
+    theme_var = tk.StringVar(value=THEME_PRESETS.get(cfg.theme, THEME_PRESETS["liquid_light"])["name"])
+    accent_labels = {ACCENT_PRESETS[key][0]: key for key in ACCENT_PRESETS}
+    accent_var = tk.StringVar(value=ACCENT_PRESETS.get(cfg.accent, ACCENT_PRESETS["emerald"])[0])
+    custom_accent_var = tk.StringVar(value=cfg.custom_accent)
+    glass_var = tk.IntVar(value=cfg.glass_intensity)
+    ui_scale_var = tk.StringVar(value=f"{cfg.ui_scale:g}")
+    compact_var = tk.BooleanVar(value=cfg.compact_ui)
+    window_opacity_var = tk.IntVar(value=cfg.window_opacity)
+
+    theme_section = make_section(appearance_grid, "Темы и акценты", 0, 0)
+    tk.Label(theme_section, text="Цветовая система", bg=CARD, fg=TEXT, font=body_font).pack(anchor="w")
+    theme_combo = ttk.Combobox(theme_section, textvariable=theme_var, state="readonly",
+                               values=list(theme_labels), width=30)
+    theme_combo.pack(fill="x", pady=(4, 10))
+    tk.Label(theme_section, text="Акцентный цвет", bg=CARD, fg=TEXT, font=body_font).pack(anchor="w")
+    accent_row = tk.Frame(theme_section, bg=CARD)
+    accent_row.pack(fill="x", pady=(4, 0))
+    accent_combo = ttk.Combobox(accent_row, textvariable=accent_var, state="readonly",
+                                values=list(accent_labels), width=20)
+    accent_combo.pack(side="left", fill="x", expand=True)
+    custom_color_button = ttk.Button(accent_row, text="Выбрать цвет…")
+    custom_color_button.pack(side="left", padx=(8, 0))
+    custom_color_label = tk.Label(theme_section, textvariable=custom_accent_var, bg=CARD,
+                                  fg=MUTED, font=small_font)
+    custom_color_label.pack(anchor="w", pady=(6, 0))
+
+    glass_section = make_section(appearance_grid, "Liquid Glass", 0, 1)
+    tk.Label(glass_section, text="Интенсивность стеклянных поверхностей", bg=CARD,
+             fg=TEXT, font=body_font).pack(anchor="w")
+    glass_value_label = tk.Label(glass_section, text=f"{glass_var.get()}%", bg=CARD,
+                                 fg=ACCENT, font=("Segoe UI", base_font_size + 2, "bold"))
+    glass_value_label.pack(anchor="e")
+    glass_scale = tk.Scale(glass_section, from_=0, to=100, orient="horizontal", variable=glass_var,
+                           showvalue=False, bg=CARD, fg=TEXT, troughcolor=SURFACE,
+                           activebackground=ACCENT, highlightthickness=0, command=lambda _v: refresh_appearance())
+    glass_scale.pack(fill="x")
+    tk.Label(glass_section, text=(
+        "0 — матовые панели · 100 — выраженный стеклянный оттенок. "
+        "Tkinter не поддерживает настоящее размытие фона, поэтому эффект создаётся тонировкой, "
+        "слоями и светлыми границами."
+    ), bg=CARD, fg=MUTED, font=small_font, wraplength=420, justify="left").pack(anchor="w")
+
+    scale_section = make_section(appearance_grid, "Масштаб и плотность", 1, 0)
+    scale_row = tk.Frame(scale_section, bg=CARD)
+    scale_row.pack(fill="x")
+    tk.Label(scale_row, text="Масштаб интерфейса (0.75–1.50)", bg=CARD, fg=TEXT,
+             font=body_font).pack(side="left")
+    ttk.Entry(scale_row, textvariable=ui_scale_var, width=8, style="Card.TEntry").pack(side="right")
+    ttk.Checkbutton(scale_section, text="Компактные отступы и плотный список жестов",
+                    variable=compact_var, style="Card.TCheckbutton").pack(anchor="w", pady=(12, 0))
+    tk.Label(scale_section, text="Масштаб и плотность применяются после повторного открытия меню.",
+             bg=CARD, fg=MUTED, font=small_font, wraplength=420, justify="left").pack(anchor="w", pady=(8, 0))
+
+    opacity_section = make_section(appearance_grid, "Прозрачность окна", 1, 1)
+    tk.Label(opacity_section, text="Общая прозрачность окна приложения", bg=CARD, fg=TEXT,
+             font=body_font).pack(anchor="w")
+    opacity_value_label = tk.Label(opacity_section, text=f"{window_opacity_var.get()}%", bg=CARD,
+                                   fg=ACCENT, font=("Segoe UI", base_font_size + 2, "bold"))
+    opacity_value_label.pack(anchor="e")
+    opacity_scale = tk.Scale(opacity_section, from_=70, to=100, orient="horizontal",
+                             variable=window_opacity_var, showvalue=False, bg=CARD, fg=TEXT,
+                             troughcolor=SURFACE, activebackground=ACCENT, highlightthickness=0,
+                             command=lambda value: apply_window_opacity(value))
+    opacity_scale.pack(fill="x")
+    tk.Label(opacity_section, text="Работает там, где оконная система поддерживает прозрачность.",
+             bg=CARD, fg=MUTED, font=small_font, wraplength=420, justify="left").pack(anchor="w")
+
+    # ----------------------- Вкладка «HUD и камера» ------------------------ #
+    tab_hud = ttk.Frame(notebook, style="Card.TFrame", padding=(18, 14))
+    notebook.add(tab_hud, text="HUD и камера")
+    hud_grid = tk.Frame(tab_hud, bg=CARD)
+    hud_grid.pack(fill="both", expand=True)
+    hud_grid.columnconfigure(0, weight=1)
+    hud_grid.columnconfigure(1, weight=1)
+    hud_section = make_section(hud_grid, "Элементы HUD", 0, 0)
+    show_status_var = tk.BooleanVar(value=cfg.show_status_bar)
+    show_card_var = tk.BooleanVar(value=cfg.show_gesture_card)
+    show_fps_var = tk.BooleanVar(value=cfg.show_fps)
+    show_legend_var = tk.BooleanVar(value=cfg.show_legend_default)
+    show_skeleton_var = tk.BooleanVar(value=cfg.show_skeleton)
+    mirror_var = tk.BooleanVar(value=cfg.preview_mirror)
+    for label, var in (
+        ("Верхняя статус-панель", show_status_var),
+        ("Карточка текущего жеста и прогресс", show_card_var),
+        ("Счётчик FPS", show_fps_var),
+        ("Легенда активных фраз", show_legend_var),
+        ("Скелет и точки руки", show_skeleton_var),
+        ("Зеркалить изображение камеры", mirror_var),
+    ):
+        ttk.Checkbutton(hud_section, text=label, variable=var, style="Card.TCheckbutton").pack(
+            anchor="w", pady=4)
+
+    hud_style_section = make_section(hud_grid, "Стиль HUD", 0, 1)
+    hud_opacity_var = tk.IntVar(value=cfg.hud_opacity)
+    hud_scale_var = tk.StringVar(value=f"{cfg.hud_scale:g}")
+    tk.Label(hud_style_section, text="Прозрачность оверлея", bg=CARD, fg=TEXT,
+             font=body_font).pack(anchor="w")
+    hud_opacity_label = tk.Label(hud_style_section, text=f"{hud_opacity_var.get()}%", bg=CARD,
+                                 fg=ACCENT, font=("Segoe UI", base_font_size + 2, "bold"))
+    hud_opacity_label.pack(anchor="e")
+    def update_hud_opacity(value):
+        hud_opacity_label.configure(text=f"{int(float(value))}%")
+    ttk.Scale(hud_style_section, from_=20, to=100, orient="horizontal", variable=hud_opacity_var,
+              command=update_hud_opacity).pack(fill="x")
+    hud_scale_row = tk.Frame(hud_style_section, bg=CARD)
+    hud_scale_row.pack(fill="x", pady=(12, 0))
+    tk.Label(hud_scale_row, text="Масштаб HUD (0.6–1.8)", bg=CARD, fg=TEXT,
+             font=body_font).pack(side="left")
+    ttk.Entry(hud_scale_row, textvariable=hud_scale_var, width=8, style="Card.TEntry").pack(side="right")
+
+    camera_section = make_section(hud_grid, "Камера", 1, 0)
+    resolution_var = tk.StringVar(value=f"{cfg.frame_width}×{cfg.frame_height}")
+    hands_var = tk.StringVar(value=str(cfg.max_hands))
+    tk.Label(camera_section, text="Разрешение предпросмотра", bg=CARD, fg=TEXT,
+             font=body_font).pack(anchor="w")
+    ttk.Combobox(camera_section, textvariable=resolution_var, state="readonly",
+                 values=("640×480", "960×540", "1280×720", "1600×900", "1920×1080"), width=16).pack(anchor="w", pady=(4, 10))
+    tk.Label(camera_section, text="Максимум рук: 1 или 2", bg=CARD, fg=TEXT,
+             font=body_font).pack(anchor="w")
+    ttk.Combobox(camera_section, textvariable=hands_var, state="readonly",
+                 values=("1", "2"), width=8).pack(anchor="w", pady=(4, 0))
+
+    detect_section = make_section(hud_grid, "Распознавание и сглаживание", 1, 1)
+    detection_var = tk.StringVar(value=f"{cfg.detection_confidence:g}")
+    tracking_var = tk.StringVar(value=f"{cfg.tracking_confidence:g}")
+    smooth_window_var = tk.StringVar(value=str(cfg.smoothing_window))
+    smooth_votes_var = tk.StringVar(value=str(cfg.smoothing_votes))
+    detect_rows = (
+        ("Порог обнаружения (0.05–0.99)", detection_var),
+        ("Порог трекинга (0.05–0.99)", tracking_var),
+        ("Окно сглаживания (1–15 кадров)", smooth_window_var),
+        ("Минимум совпадений (1–окно)", smooth_votes_var),
+    )
+    for label, variable in detect_rows:
+        line = tk.Frame(detect_section, bg=CARD)
+        line.pack(fill="x", pady=4)
+        tk.Label(line, text=label, bg=CARD, fg=TEXT, font=small_font).pack(side="left")
+        ttk.Entry(line, textvariable=variable, width=8, style="Card.TEntry").pack(side="right")
+
+    # -------------------------- Вкладка «Клавиши» --------------------------- #
+    tab_keys = ttk.Frame(notebook, style="Card.TFrame", padding=(18, 14))
+    notebook.add(tab_keys, text="Горячие клавиши")
+    key_vars = {
+        "hotkey_pause": tk.StringVar(value=cfg.hotkey_pause),
+        "hotkey_enter": tk.StringVar(value=cfg.hotkey_enter),
+        "hotkey_legend": tk.StringVar(value=cfg.hotkey_legend),
+        "hotkey_quit": tk.StringVar(value=cfg.hotkey_quit),
+    }
+    key_labels = (
+        ("Пауза / продолжить", "hotkey_pause"),
+        ("Enter вкл / выкл", "hotkey_enter"),
+        ("Показать / скрыть легенду", "hotkey_legend"),
+        ("Закрыть предпросмотр", "hotkey_quit"),
+    )
+    key_card = make_section(tab_keys, "Назначение клавиш", 0, 0)
+    tk.Label(key_card, text="Укажите по одной латинской букве или цифре на действие. Клавиши должны отличаться.",
+             bg=CARD, fg=MUTED, font=body_font, wraplength=750, justify="left").pack(anchor="w", pady=(0, 14))
+    for label, key in key_labels:
+        line = tk.Frame(key_card, bg=CARD)
+        line.pack(fill="x", pady=5)
+        tk.Label(line, text=label, bg=CARD, fg=TEXT, font=body_font).pack(side="left")
+        ttk.Entry(line, textvariable=key_vars[key], width=8, style="Card.TEntry").pack(side="right")
+
+    # ---------------------------- Вкладка «Журнал» -------------------------- #
+    tab_history = ttk.Frame(notebook, style="Card.TFrame", padding=(18, 14))
+    notebook.add(tab_history, text="Журнал")
+    history_head = tk.Frame(tab_history, bg=CARD)
+    history_head.pack(fill="x", pady=(0, 8))
+    tk.Label(history_head, text="Последние отправленные фразы", bg=CARD, fg=TEXT,
+             font=("Segoe UI", 10, "bold")).pack(side="left")
+    history_clear = ttk.Button(history_head, text="Очистить журнал")
+    history_clear.pack(side="right")
+    history_refresh = ttk.Button(history_head, text="Обновить")
+    history_refresh.pack(side="right", padx=(0, 6))
+    history_text = tk.Text(tab_history, wrap="word", relief="flat", bg=SURFACE, fg=TEXT,
+                           font=small_font, padx=10, pady=8, height=12, cursor="arrow")
+    history_text.pack(fill="both", expand=True)
+
+    def refresh_history_view() -> None:
+        items = read_history(100)
+        history_text.configure(state="normal")
+        history_text.delete("1.0", "end")
+        if not items:
+            history_text.insert("1.0", "Журнал пуст — отправленные фразы появятся здесь.")
+        else:
+            for item in items:
+                gesture = str(item.get("gesture", ""))
+                gesture_name = GESTURE_INFO.get(gesture, {}).get("name", gesture)
+                history_text.insert("end",
+                    f"{item.get('ts', '—')}  ·  {item.get('profile', '—')}  ·  "
+                    f"{gesture_name} → {item.get('phrase', '')}\n")
+        history_text.configure(state="disabled")
+
+    def on_clear_history() -> None:
+        if messagebox.askyesno(APP_NAME, "Очистить журнал отправленных фраз?", parent=root):
+            clear_history()
+            refresh_history_view()
+
+    history_refresh.configure(command=refresh_history_view)
+    history_clear.configure(command=on_clear_history)
+    refresh_history_view()
+    notebook.bind("<<NotebookTabChanged>>", lambda _event: refresh_history_view())
+
     # ---------------------------- Вкладка «Справка» ------------------------- #
     tab_help = ttk.Frame(notebook, style="Card.TFrame", padding=(18, 14))
     notebook.add(tab_help, text="Справка")
@@ -843,14 +1645,16 @@ def run_menu(cfg: Config) -> Config | None:
     help_text.insert("1.0", (
         f"{APP_NAME} {VERSION}\n\n"
         "Как пользоваться:\n"
-        "1. На вкладке «Жесты и сообщения» поставьте галочки у нужных жестов и впишите текст.\n"
-        "2. Нажмите «Запустить», откройте чат (Telegram, Discord, мессенджер) и кликните в поле ввода.\n"
-        "3. Покажите жест и подержите его ~0.35 с — текст вставится в окно чата.\n\n"
+        "1. Выберите профиль или создайте новый на панели «Профиль фраз».\n"
+        "2. На вкладке «Жесты и сообщения» включите жесты и впишите свои фразы.\n"
+        "3. Нажмите «Запустить», откройте чат и кликните в поле ввода.\n"
+        "4. Покажите жест и подержите его ~0.35 с — текст вставится в активное окно.\n"
+        "5. Профили можно дублировать, импортировать и экспортировать в JSON.\n\n"
         "Горячие клавиши в окне предпросмотра:\n"
-        "  P — пауза/продолжить отправку\n"
-        "  E — включить/выключить нажатие Enter\n"
-        "  H — показать/скрыть легенду жестов\n"
-        "  Q или Esc — выход\n\n"
+        f"  {cfg.hotkey_pause.upper()} — пауза/продолжить отправку\n"
+        f"  {cfg.hotkey_enter.upper()} — включить/выключить нажатие Enter\n"
+        f"  {cfg.hotkey_legend.upper()} — показать/скрыть легенду жестов\n"
+        f"  {cfg.hotkey_quit.upper()} или Esc — выход\n\n"
         "Горячие клавиши меню:\n"
         "  Ctrl+S — сохранить настройки\n"
         "  F5 — сохранить и запустить\n"
@@ -873,25 +1677,325 @@ def run_menu(cfg: Config) -> Config | None:
         if error:
             root.bell()
 
+    def refresh_appearance(*_args) -> None:
+        """Живое применение палитры, Liquid Glass-тонирования и акцентного цвета."""
+        old_palette = dict(current_palette)
+        preview_cfg = replace(cfg)
+        preview_cfg.theme = theme_labels.get(theme_var.get(), "liquid_light")
+        preview_cfg.accent = accent_labels.get(accent_var.get(), "emerald")
+        preview_cfg.custom_accent = custom_accent_var.get()
+        preview_cfg.glass_intensity = int(glass_var.get())
+        current_palette.clear()
+        current_palette.update(resolve_ui_palette(preview_cfg))
+        set_menu_palette(current_palette)
+        root.configure(bg=BG)
+        style.configure(".", font=body_font, background=CARD, foreground=TEXT)
+        style.configure("Card.TFrame", background=CARD)
+        style.configure("Outer.TFrame", background=BG)
+        style.configure("Card.TLabel", background=CARD, foreground=TEXT)
+        style.configure("Muted.TLabel", background=CARD, foreground=MUTED)
+        style.configure("Outer.TLabel", background=BG, foreground=TEXT)
+        style.configure("Title.TLabel", background=BG, foreground=TEXT)
+        style.configure("Subtitle.TLabel", background=BG, foreground=MUTED)
+        style.configure("Card.TCheckbutton", background=CARD, foreground=TEXT)
+        style.map("Card.TCheckbutton", background=[("active", CARD)])
+        style.configure("Card.TEntry", fieldbackground=current_palette["input"], foreground=TEXT)
+        style.configure("TSeparator", background=BORDER)
+        style.configure("Card.TLabelframe", background=CARD, bordercolor=BORDER)
+        style.configure("Card.TLabelframe.Label", background=CARD, foreground=ACCENT)
+        style.configure("Accent.TButton", background=ACCENT, foreground="#ffffff")
+        style.map("Accent.TButton", background=[("active", ACCENT_HOVER), ("pressed", ACCENT_HOVER)])
+        style.configure("TButton", background=CARD, foreground=TEXT,
+                        bordercolor=BORDER, lightcolor=CARD, darkcolor=BORDER)
+        style.map("TButton", background=[("active", SURFACE), ("pressed", SURFACE)],
+                  foreground=[("disabled", MUTED)])
+        style.configure("TCombobox", fieldbackground=current_palette["input"],
+                        background=CARD, foreground=TEXT, arrowcolor=ACCENT,
+                        bordercolor=BORDER, lightcolor=CARD, darkcolor=BORDER)
+        style.map("TCombobox", fieldbackground=[("readonly", current_palette["input"])],
+                  foreground=[("readonly", TEXT)], selectbackground=[("readonly", SURFACE)],
+                  selectforeground=[("readonly", TEXT)])
+        style.configure("TNotebook", background=BG)
+        style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", ACCENT)])
+        color_map = {
+            old_palette.get("bg"): BG,
+            old_palette.get("card"): CARD,
+            old_palette.get("surface"): SURFACE,
+            old_palette.get("text"): TEXT,
+            old_palette.get("muted"): MUTED,
+            old_palette.get("border"): BORDER,
+            old_palette.get("accent"): ACCENT,
+            old_palette.get("accent_hover"): ACCENT_HOVER,
+        }
+        color_map.pop(None, None)
+
+        def recolor(widget):
+            updates = {}
+            for option in ("bg", "background", "fg", "foreground", "highlightbackground",
+                           "insertbackground", "troughcolor"):
+                try:
+                    value = widget.cget(option)
+                except Exception:
+                    continue
+                if value in color_map:
+                    updates[option] = color_map[value]
+            if updates:
+                try:
+                    widget.configure(**updates)
+                except Exception:
+                    pass
+            try:
+                children = widget.winfo_children()
+            except Exception:
+                children = []
+            for child in children:
+                recolor(child)
+
+        recolor(root)
+        glass_value_label.configure(text=f"{glass_var.get()}%", bg=CARD, fg=ACCENT)
+        opacity_value_label.configure(text=f"{window_opacity_var.get()}%", bg=CARD, fg=ACCENT)
+        custom_color_label.configure(text=custom_accent_var.get(), bg=CARD, fg=custom_accent_var.get())
+        set_status(f"Предпросмотр: {THEME_PRESETS[preview_cfg.theme]['name']} · {ACCENT_PRESETS[preview_cfg.accent][0]}")
+
+    def apply_window_opacity(value) -> None:
+        amount = int(float(value))
+        opacity_value_label.configure(text=f"{amount}%")
+        try:
+            root.attributes("-alpha", amount / 100.0)
+        except Exception:
+            set_status("Прозрачность окна не поддерживается этой системой.", error=True)
+
+    def on_choose_accent() -> None:
+        selected = colorchooser.askcolor(color=custom_accent_var.get(), parent=root,
+                                         title="Выберите акцентный цвет")
+        if selected and selected[1]:
+            custom_accent_var.set(selected[1].lower())
+            accent_var.set(ACCENT_PRESETS["custom"][0])
+            refresh_appearance()
+
+    theme_combo.bind("<<ComboboxSelected>>", refresh_appearance)
+    accent_combo.bind("<<ComboboxSelected>>", refresh_appearance)
+    custom_color_button.configure(command=on_choose_accent)
+
+    def row_phrases() -> dict[str, str]:
+        return {
+            gesture: (phrase.get().strip() if enabled.get() else "")
+            for gesture, enabled, phrase, _entry in rows
+        }
+
+    def load_phrases(phrases: dict[str, str]) -> None:
+        clean = _clean_phrase_map(phrases)
+        for gesture, enabled, phrase, entry in rows:
+            phrase.set(clean.get(gesture, ""))
+            enabled.set(bool(clean.get(gesture, "").strip()))
+            entry.configure(state="normal" if enabled.get() else "disabled")
+
+    def refresh_profile_list() -> None:
+        profile_combo["values"] = list(profiles_data)
+        profile_var.set(selected_profile["name"])
+
+    def on_profile_selected(_event=None) -> None:
+        target = profile_var.get()
+        if not target or target == selected_profile["name"] or target not in profiles_data:
+            return
+        profiles_data[selected_profile["name"]] = _clean_phrase_map(row_phrases())
+        selected_profile["name"] = target
+        load_phrases(profiles_data[target])
+        set_status(f"Профиль «{target}» загружен. Не забудьте сохранить изменения.")
+
+    def ask_profile_name(prompt: str) -> str | None:
+        value = simpledialog.askstring("Профиль фраз", prompt, parent=root)
+        if value is None:
+            return None
+        name = " ".join(value.strip().split())
+        if not name:
+            set_status("Название профиля не может быть пустым.", error=True)
+            return None
+        if len(name) > 40:
+            set_status("Название профиля должно быть не длиннее 40 символов.", error=True)
+            return None
+        if name in profiles_data:
+            set_status(f"Профиль «{name}» уже существует.", error=True)
+            return None
+        return name
+
+    def on_new_profile() -> None:
+        name = ask_profile_name("Название нового профиля:")
+        if not name:
+            return
+        profiles_data[selected_profile["name"]] = _clean_phrase_map(row_phrases())
+        profiles_data[name] = dict(DEFAULT_PHRASES)
+        selected_profile["name"] = name
+        load_phrases(profiles_data[name])
+        refresh_profile_list()
+        set_status(f"Создан профиль «{name}». Измените фразы и нажмите «Сохранить».")
+
+    def on_duplicate_profile() -> None:
+        name = ask_profile_name("Название копии текущего профиля:")
+        if not name:
+            return
+        profiles_data[selected_profile["name"]] = _clean_phrase_map(row_phrases())
+        profiles_data[name] = dict(profiles_data[selected_profile["name"]])
+        selected_profile["name"] = name
+        load_phrases(profiles_data[name])
+        refresh_profile_list()
+        set_status(f"Профиль скопирован в «{name}».")
+
+    def on_delete_profile() -> None:
+        name = selected_profile["name"]
+        if len(profiles_data) <= 1:
+            set_status("Нельзя удалить последний профиль.", error=True)
+            return
+        if not messagebox.askyesno("Удалить профиль", f"Удалить профиль «{name}»?", parent=root):
+            return
+        del profiles_data[name]
+        selected_profile["name"] = next(iter(profiles_data))
+        load_phrases(profiles_data[selected_profile["name"]])
+        refresh_profile_list()
+        set_status(f"Профиль «{name}» удалён. Сохраните изменения.")
+
+    def on_export_profile() -> None:
+        name = selected_profile["name"]
+        path = filedialog.asksaveasfilename(
+            parent=root, title="Экспорт профиля", defaultextension=".json",
+            initialfile=f"{name}.json", filetypes=(("JSON", "*.json"), ("Все файлы", "*.*")),
+        )
+        if not path:
+            return
+        payload = profile_export_data(name, row_phrases())
+        try:
+            Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            set_status(f"Не удалось экспортировать профиль: {exc}", error=True)
+            return
+        set_status(f"Профиль экспортирован: {path}")
+
+    def on_import_profile() -> None:
+        path = filedialog.askopenfilename(
+            parent=root, title="Импорт профиля", filetypes=(("JSON", "*.json"), ("Все файлы", "*.*")),
+        )
+        if not path:
+            return
+        try:
+            payload = json.loads(Path(path).read_text(encoding="utf-8"))
+            imported_name, imported_phrases = profile_import_data(payload, Path(path).stem)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            set_status(f"Не удалось импортировать профиль: {exc}", error=True)
+            return
+
+        base_name = imported_name
+        suffix = 2
+        while imported_name in profiles_data:
+            tail = f" ({suffix})"
+            imported_name = base_name[:max(1, 40 - len(tail))] + tail
+            suffix += 1
+        profiles_data[selected_profile["name"]] = _clean_phrase_map(row_phrases())
+        profiles_data[imported_name] = imported_phrases
+        selected_profile["name"] = imported_name
+        load_phrases(profiles_data[imported_name])
+        refresh_profile_list()
+        set_status(f"Импортирован профиль «{imported_name}». Нажмите «Сохранить».")
+
+    profile_combo.bind("<<ComboboxSelected>>", on_profile_selected)
+    new_profile_button.configure(command=on_new_profile)
+    duplicate_profile_button.configure(command=on_duplicate_profile)
+    import_profile_button.configure(command=on_import_profile)
+    export_profile_button.configure(command=on_export_profile)
+    delete_profile_button.configure(command=on_delete_profile)
+
     def collect() -> tuple[Config | None, str | None]:
         values, error = validate_settings(camera_var.get(), cooldown_var.get(),
                                           hold_var.get(), confidence_var.get())
         if error:
             return None, error
+
+        def parse_extra(raw, label: str, low: float, high: float, integer: bool = False):
+            text_value = str(raw).strip().replace(",", ".")
+            try:
+                parsed = int(text_value) if integer else float(text_value)
+            except (TypeError, ValueError):
+                raise ValueError(f"Поле «{label}»: введите {'целое число' if integer else 'число'}.")
+            if not math.isfinite(float(parsed)) or not low <= parsed <= high:
+                raise ValueError(f"Поле «{label}»: допустимо от {low} до {high}.")
+            return parsed
+
+        try:
+            ui_scale = parse_extra(ui_scale_var.get(), "Масштаб интерфейса", 0.75, 1.5)
+            hud_scale = parse_extra(hud_scale_var.get(), "Масштаб HUD", 0.6, 1.8)
+            detection_confidence = parse_extra(detection_var.get(), "Порог обнаружения", 0.05, 0.99)
+            tracking_confidence = parse_extra(tracking_var.get(), "Порог трекинга", 0.05, 0.99)
+            common_confidence = float(values["confidence"])
+            if (common_confidence != cfg.confidence
+                    and float(detection_confidence) == cfg.detection_confidence
+                    and float(tracking_confidence) == cfg.tracking_confidence):
+                detection_confidence = tracking_confidence = common_confidence
+            smoothing_window = parse_extra(smooth_window_var.get(), "Окно сглаживания", 1, 15, True)
+            smoothing_votes = parse_extra(smooth_votes_var.get(), "Минимум совпадений", 1, smoothing_window, True)
+        except ValueError as exc:
+            return None, str(exc)
+
+        hotkeys = {key: var.get().strip().lower() for key, var in key_vars.items()}
+        if any(len(value) != 1 or not value.isascii() or not value.isalnum()
+               for value in hotkeys.values()):
+            return None, "Горячие клавиши должны состоять из одной латинской буквы или цифры."
+        if len(set(hotkeys.values())) != len(hotkeys):
+            return None, "Для каждого действия назначьте отдельную горячую клавишу."
+        custom_color = custom_accent_var.get().strip()
+        if len(custom_color) != 7 or not custom_color.startswith("#"):
+            return None, "Свой акцентный цвет должен быть в формате #RRGGBB."
+        try:
+            int(custom_color[1:], 16)
+        except ValueError:
+            return None, "Свой акцентный цвет должен быть в формате #RRGGBB."
+        try:
+            resolution = resolution_var.get().lower().replace("х", "x").replace("×", "x")
+            frame_width, frame_height = (int(part) for part in resolution.split("x", 1))
+        except (ValueError, AttributeError):
+            return None, "Выберите корректное разрешение камеры."
+
         for gesture, enabled, phrase, _entry in rows:
             if enabled.get() and not phrase.get().strip():
                 name = GESTURE_INFO[gesture]["name"]
                 return None, f"У жеста «{name}» стоит галочка, но сообщение пустое."
         result = replace(cfg)
-        result.phrases = {
-            gesture: (phrase.get().strip() if enabled.get() else "")
-            for gesture, enabled, phrase, _entry in rows
+        result.phrases = row_phrases()
+        profiles_data[selected_profile["name"]] = _clean_phrase_map(result.phrases)
+        result.profiles = {
+            name: _clean_phrase_map(phrases)
+            for name, phrases in profiles_data.items()
         }
+        result.active_profile = selected_profile["name"]
         assert values is not None
         result.camera_index = int(values["camera_index"])
         result.cooldown = float(values["cooldown"])
         result.hold = float(values["hold"])
         result.confidence = float(values["confidence"])
+        result.detection_confidence = float(detection_confidence)
+        result.tracking_confidence = float(tracking_confidence)
+        result.smoothing_window = int(smoothing_window)
+        result.smoothing_votes = int(smoothing_votes)
+        result.max_hands = int(hands_var.get())
+        result.frame_width = frame_width
+        result.frame_height = frame_height
+        result.theme = theme_labels.get(theme_var.get(), "liquid_light")
+        result.accent = accent_labels.get(accent_var.get(), "emerald")
+        result.custom_accent = custom_color.lower()
+        result.glass_intensity = int(glass_var.get())
+        result.ui_scale = float(ui_scale)
+        result.compact_ui = compact_var.get()
+        result.window_opacity = int(window_opacity_var.get())
+        result.hud_opacity = int(hud_opacity_var.get())
+        result.hud_scale = float(hud_scale)
+        result.show_fps = show_fps_var.get()
+        result.show_skeleton = show_skeleton_var.get()
+        result.show_legend_default = show_legend_var.get()
+        result.show_status_bar = show_status_var.get()
+        result.show_gesture_card = show_card_var.get()
+        result.preview_mirror = mirror_var.get()
+        result.hotkey_pause = hotkeys["hotkey_pause"]
+        result.hotkey_enter = hotkeys["hotkey_enter"]
+        result.hotkey_legend = hotkeys["hotkey_legend"]
+        result.hotkey_quit = hotkeys["hotkey_quit"]
         result.auto_enter = enter_var.get()
         result.restore_clipboard = clip_var.get()
         result.preview = preview_var.get()
@@ -922,7 +2026,33 @@ def run_menu(cfg: Config) -> Config | None:
         preview_var.set(True)
         sound_var.set(False)
         dry_var.set(False)
-        set_status("Значения сброшены к настройкам по умолчанию.")
+        theme_var.set(THEME_PRESETS["liquid_light"]["name"])
+        accent_var.set(ACCENT_PRESETS["emerald"][0])
+        custom_accent_var.set("#267457")
+        glass_var.set(72)
+        ui_scale_var.set("1.0")
+        compact_var.set(False)
+        window_opacity_var.set(100)
+        hud_opacity_var.set(92)
+        hud_scale_var.set("1.0")
+        show_status_var.set(True)
+        show_card_var.set(True)
+        show_fps_var.set(True)
+        show_legend_var.set(True)
+        show_skeleton_var.set(True)
+        mirror_var.set(True)
+        resolution_var.set("960×540")
+        hands_var.set("2")
+        detection_var.set("0.6")
+        tracking_var.set("0.6")
+        smooth_window_var.set("5")
+        smooth_votes_var.set("3")
+        for key, default in (("hotkey_pause", "p"), ("hotkey_enter", "e"),
+                             ("hotkey_legend", "h"), ("hotkey_quit", "q")):
+            key_vars[key].set(default)
+        refresh_appearance()
+        apply_window_opacity(100)
+        set_status("Все настройки и внешний вид сброшены к значениям по умолчанию.")
 
     chosen: dict[str, Config | None] = {"cfg": None}
 
@@ -990,6 +2120,7 @@ def parse_args(argv: Sequence[str] | None = None, base: Config | None = None) ->
     parser.add_argument("--cooldown", type=float, default=None, help="пауза между сообщениями, сек")
     parser.add_argument("--hold", type=float, default=None, help="сколько держать жест, чтобы сработал")
     parser.add_argument("--confidence", type=float, default=None, help="порог детекции MediaPipe 0..1")
+    parser.add_argument("--profile", default=None, help="имя профиля фраз из hand_chat_config.json")
     parser.add_argument("--no-enter", action="store_true", help="не нажимать Enter после вставки")
     parser.add_argument("--no-restore-clipboard", action="store_true", help="не восстанавливать буфер обмена")
     parser.add_argument("--dry-run", action="store_true", help="не отправлять, только печатать в консоль")
@@ -1001,6 +2132,11 @@ def parse_args(argv: Sequence[str] | None = None, base: Config | None = None) ->
 
     cfg = replace(base)
     cfg.phrases = dict(base.phrases)
+    cfg.profiles = {name: dict(phrases) for name, phrases in base.profiles.items()}
+    if ns.profile is not None:
+        if ns.profile not in cfg.profiles:
+            parser.error(f"профиль «{ns.profile}» не найден; доступные: {', '.join(profile_names(cfg))}")
+        apply_profile(cfg, ns.profile)
     if ns.camera is not None:
         cfg.camera_index = max(0, ns.camera)
     if ns.model is not None:
@@ -1011,6 +2147,8 @@ def parse_args(argv: Sequence[str] | None = None, base: Config | None = None) ->
         cfg.hold = max(0.0, ns.hold)
     if ns.confidence is not None:
         cfg.confidence = min(0.95, max(0.05, ns.confidence))
+        cfg.detection_confidence = cfg.confidence
+        cfg.tracking_confidence = cfg.confidence
     if ns.no_enter:
         cfg.auto_enter = False
     if ns.no_restore_clipboard:
@@ -1030,10 +2168,10 @@ def build_detector(cfg: Config, model_path: Path):
     options = vision.HandLandmarkerOptions(
         base_options=mp_tasks_python.BaseOptions(model_asset_path=str(model_path)),
         running_mode=vision.RunningMode.VIDEO,
-        num_hands=2,
-        min_hand_detection_confidence=cfg.confidence,
-        min_hand_presence_confidence=cfg.confidence,
-        min_tracking_confidence=cfg.confidence,
+        num_hands=cfg.max_hands,
+        min_hand_detection_confidence=cfg.detection_confidence,
+        min_hand_presence_confidence=cfg.detection_confidence,
+        min_tracking_confidence=cfg.tracking_confidence,
     )
     return vision.HandLandmarker.create_from_options(options)
 
@@ -1054,23 +2192,25 @@ def run_camera_loop(cfg: Config) -> int:
         return 1
 
     tracker = GestureTracker(cfg.hold, cfg.cooldown)
-    smoother = GestureSmoother()
+    smoother = GestureSmoother(cfg.smoothing_window, cfg.smoothing_votes)
     sender = ChatSender(cfg)
     renderer = HudRenderer()
 
     active = enabled_phrases(cfg)
+    print(f"Профиль фраз: {cfg.active_profile}")
     print(f"Запущено! Открой чат, кликни в строку ввода и покажи жест (держи ~{cfg.hold:0.2f} с):")
     for gesture, phrase in active.items():
         print(f"  {GESTURE_INFO[gesture]['name']:<24} -> {phrase}")
     if not active:
         print("  (ни один жест не включён — включите их в меню)")
-    print("Клавиши: P — пауза, E — Enter вкл/выкл, H — легенда, Q/Esc — выход")
+    print(f"Клавиши: {cfg.hotkey_pause.upper()} — пауза, {cfg.hotkey_enter.upper()} — Enter, "
+          f"{cfg.hotkey_legend.upper()} — легенда, {cfg.hotkey_quit.upper()}/Esc — выход")
 
     started = time.monotonic()
     prev_frame_time = started
     fps = 0.0
     paused = False
-    show_legend = True
+    show_legend = cfg.show_legend_default
     held_gesture: str | None = None
     progress = 0.0
     cooldown_left = 0.0
@@ -1082,7 +2222,8 @@ def run_camera_loop(cfg: Config) -> int:
                 print("Кадр с камеры не получен — камера отключилась?")
                 break
 
-            frame = cv2.flip(frame, 1)
+            if cfg.preview_mirror:
+                frame = cv2.flip(frame, 1)
             h, w = frame.shape[:2]
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
@@ -1094,7 +2235,8 @@ def run_camera_loop(cfg: Config) -> int:
                 for landmarks in result.hand_landmarks:
                     pts = landmarks_to_points(landmarks, w, h)
                     gesture = classify_gesture(pts)
-                    draw_hand(frame, pts, gesture)
+                    if cfg.show_skeleton:
+                        draw_hand(frame, pts, gesture, cfg)
                     if gesture and frame_gesture is None:
                         frame_gesture = gesture
 
@@ -1106,6 +2248,8 @@ def run_camera_loop(cfg: Config) -> int:
                 if fired and fired in active:
                     phrase = active[fired]
                     sender.send(phrase)
+                    if not cfg.dry_run:
+                        record_history(cfg, fired, phrase)
                     if cfg.sound:
                         play_notify()
                     print(f"Отправлено [{GESTURE_INFO[fired]['name']}]: {phrase}")
@@ -1126,17 +2270,17 @@ def run_camera_loop(cfg: Config) -> int:
                 ), renderer)
                 cv2.imshow("Hand Chat Controller — Q: выход", frame)
                 key = cv2.waitKey(1) & 0xFF
-                if key in (ord("q"), ord("Q"), 27):
+                if key in (ord(cfg.hotkey_quit), ord(cfg.hotkey_quit.upper()), 27):
                     break
-                if key in (ord("p"), ord("P")):
+                if key in (ord(cfg.hotkey_pause), ord(cfg.hotkey_pause.upper())):
                     paused = not paused
                     smoother.reset()
                     tracker.candidate = None
                     print("Пауза" if paused else "Продолжаем")
-                elif key in (ord("e"), ord("E")):
+                elif key in (ord(cfg.hotkey_enter), ord(cfg.hotkey_enter.upper())):
                     cfg.auto_enter = not cfg.auto_enter
                     print("Enter:", "вкл" if cfg.auto_enter else "выкл")
-                elif key in (ord("h"), ord("H")):
+                elif key in (ord(cfg.hotkey_legend), ord(cfg.hotkey_legend.upper())):
                     show_legend = not show_legend
             else:
                 try:

@@ -1,0 +1,7 @@
+cff-version: 1.2.0
+message: "If you use Hand Chat Controller in your work, please cite the project repository."
+title: "Hand Chat Controller"
+version: 3.3.0
+date-released: 2026-12-31
+type: software
+license: MIT

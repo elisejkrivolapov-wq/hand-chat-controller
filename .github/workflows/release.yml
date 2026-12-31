@@ -14,6 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Run tests
         run: |
           sudo apt-get update
@@ -25,9 +30,10 @@ jobs:
       - name: Build archive
         run: |
           mkdir -p dist/hand-chat-controller
-          cp hand_hello.py README.md LICENSE requirements.txt install.bat start.bat dist/hand-chat-controller/
+          cp hand_hello.py README.md README_EN.md CHANGELOG.md CONTRIBUTING.md SECURITY.md CITATION.cff LICENSE requirements.txt install.bat start.bat dist/hand-chat-controller/
           cp -r tests dist/hand-chat-controller/
           cp -r docs dist/hand-chat-controller/
+          cp -r examples dist/hand-chat-controller/
           cd dist
           zip -r "hand-chat-controller-${{ github.ref_name }}.zip" hand-chat-controller
 
