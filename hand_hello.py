@@ -43,6 +43,14 @@ from mediapipe.tasks import python as mp_tasks_python
 from mediapipe.tasks.python import vision
 from PIL import Image, ImageDraw, ImageFont
 
+
+# Windows-консоль по умолчанию может быть в cp1252 — русский вывод не должен ронять программу.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 # --------------------------------------------------------------------------- #
 #                               Настройки                                      #
 # --------------------------------------------------------------------------- #
